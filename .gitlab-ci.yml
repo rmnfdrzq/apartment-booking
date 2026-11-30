@@ -53,21 +53,33 @@ docker-image:
   # Builds the image from the same Dockerfile with Kaniko, which needs no Docker daemon and no
   # privileged mode (the university shared runners do not allow Docker-in-Docker).
   # Every Dockerfile instruction is executed, so a broken Dockerfile or dependency fails this job.
+  # One job per image of the Docker Compose stack.
   stage: build
   timeout: 15m
   image:
     name: gcr.io/kaniko-project/executor:v1.23.2-debug
     entrypoint: [""]
+  parallel:
+    matrix:
+      - IMAGE: backend
+        CONTEXT: "."
+        DOCKERFILE: Dockerfile
+      - IMAGE: frontend
+        CONTEXT: frontend
+        DOCKERFILE: frontend/Dockerfile
+      - IMAGE: gateway
+        CONTEXT: "."
+        DOCKERFILE: gateway/Dockerfile
   script:
     - >
       /kaniko/executor
-      --context "$CI_PROJECT_DIR"
-      --dockerfile "$CI_PROJECT_DIR/Dockerfile"
-      --destination "apartment-booking:ci"
+      --context "$CI_PROJECT_DIR/$CONTEXT"
+      --dockerfile "$CI_PROJECT_DIR/$DOCKERFILE"
+      --destination "apartment-booking-$IMAGE:ci"
       --no-push
       --tar-path image.tar
     - ls -lh image.tar
-    - echo "Docker image apartment-booking:ci built successfully."
+    - echo "Docker image apartment-booking-$IMAGE:ci built successfully."
 
 # ---- Workflow 2: coverage gate --------------------------------------------------
 

@@ -169,7 +169,44 @@ classDiagram
 > 
 > When the API starts, it automatically creates the database file at `./data/apartments.db` and initializes all tables and indexes. All data is saved persistently to disk and survives server restarts.
 
-### Layered Architecture
+### Container Architecture (Docker Compose)
+
+The browser only ever talks to **one address**, `http://localhost:8000`. An **nginx gateway** decides which container answers; the frontend does not know how the backend is divided.
+
+```mermaid
+flowchart LR
+    B[Browser / curl] -->|http://localhost:8000| G[gateway<br/>nginx]
+    G -->|/apartments...| A[apartments-service<br/>FastAPI: US1, US3]
+    G -->|/bookings...| K[bookings-service<br/>FastAPI: US2, US4]
+    G -->|/ and /static/...| F[frontend<br/>nginx, static files]
+    G -->|/docs, /openapi.json| G
+    A --> D[(SQLite apartments.db<br/>volume apartment_data)]
+    K --> D
+```
+
+| Container | Image | Responsibility | Reachable from host |
+| :--- | :--- | :--- | :---: |
+| `gateway` | `gateway/Dockerfile` (nginx) | Single entry point; routes by path; publishes API docs | ✅ port 8000 |
+| `frontend` | `frontend/Dockerfile` (nginx) | Static web application (`frontend/public`) | ❌ internal |
+| `apartments-service` | `Dockerfile` (FastAPI) | `/apartments`, `/apartments/search`, `/apartments/{id}` | ❌ internal |
+| `bookings-service` | `Dockerfile` (FastAPI) | `/bookings`, `/bookings/{id}`, `/bookings/{id}/cancel` | ❌ internal |
+
+**Gateway routes** ([`gateway/nginx.conf`](gateway/nginx.conf)):
+
+| Path | Handled by |
+| :--- | :--- |
+| `/apartments`, `/apartments/...` | `apartments-service` |
+| `/bookings`, `/bookings/...` | `bookings-service` |
+| `/health` | gateway itself |
+| `/health/apartments`, `/health/bookings` | the service's own health check |
+| `/docs`, `/openapi.json` | gateway (complete spec of all services) |
+| everything else | `frontend` |
+
+**Shared database (for now):** both services use the same SQLite file on the volume `apartment_data` (WAL mode, 30 s busy timeout). `bookings-service` reads apartments (existence, price) and `apartments-service` reads bookings (availability search, delete protection). The next step, a message queue that gives each service its own copy of the data it needs, is described in [`dev_plans/checkpoint-5-gateway/plan.md`](dev_plans/checkpoint-5-gateway/plan.md).
+
+**See the routing live:** `docker compose logs -f gateway` prints one line per request, e.g. `"POST /bookings HTTP/1.1" 201 -> bookings-service (172.18.0.3:8000)`.
+
+### Layered Architecture (inside each service)
 
 ```
 [ HTTP Requests / cURL / Swagger UI ]
@@ -194,8 +231,20 @@ classDiagram
 ```text
 apartment-booking/
 ├── README.md               # Complete project documentation & demonstration guide
-├── Dockerfile              # Production Python 3.12-slim container definition
-├── docker-compose.yml      # Orchestration with named persistent volume (apartment_data)
+├── Dockerfile              # Backend image (Python 3.12-slim), used by both services
+├── docker-compose.yml      # gateway + frontend + apartments-service + bookings-service, shared volume
+├── gateway/
+│   ├── Dockerfile          # nginx gateway image
+│   ├── nginx.conf          # Path-based routing to services and frontend
+│   └── docs.html           # Swagger UI page for the complete API spec
+├── frontend/
+│   ├── Dockerfile          # nginx image serving the web application
+│   ├── nginx.conf          # Static file server configuration
+│   └── public/             # Single-Page Web Application
+│       ├── index.html      # Responsive HTML UI with forms and modals
+│       └── static/
+│           ├── styles.css  # Design-token modern CSS styles
+│           └── app.js      # Client-side workflows & Fetch API logic
 ├── .dockerignore           # Ignored files for lean Docker build context
 ├── pyproject.toml          # Pytest, coverage, and warning suppression settings
 ├── requirements.txt        # Pinned Python dependencies
@@ -208,7 +257,9 @@ apartment-booking/
 │   ├── part2-bookings/plan.md # Plan for booking lifecycle & overlap engine
 │   ├── part3-search/plan.md # Plan for date range availability search
 │   ├── part4-demo/plan.md # Plan for end-to-end demo & Checkpoint 1 sign-off
-│   └── checkpoint-2-web-docker/plan.md # Plan for Web UI, Docker, & OpenAPI
+│   ├── checkpoint-2-web-docker/plan.md # Plan for Web UI, Docker, & OpenAPI
+│   ├── checkpoint-4-ci/plan.md # Plan for GitHub Actions & GitLab CI
+│   └── checkpoint-5-gateway/plan.md # Plan for gateway, separate frontend & backend split
 ├── docs/
 │   ├── openapi.json        # Enriched OpenAPI 3.1 specification (JSON format)
 │   └── openapi.yaml        # Enriched OpenAPI 3.1 specification (YAML format)
@@ -217,15 +268,15 @@ apartment-booking/
 │   └── export_openapi.py   # Automated script to export OpenAPI JSON & YAML
 ├── app/
 │   ├── __init__.py
-│   ├── main.py             # FastAPI entrypoint, lifespan startup, & static mounts
+│   ├── app_factory.py      # Shared app builder: middleware, errors, lifespan, /health
+│   ├── main.py             # Monolith for local development & tests (both APIs + frontend)
+│   ├── microservices/
+│   │   ├── apartments.py   # apartments-service entrypoint (US1, US3)
+│   │   └── bookings.py     # bookings-service entrypoint (US2, US4)
 │   ├── config.py           # Application settings (DB path, metadata)
 │   ├── database.py         # SQLAlchemy engine, PRAGMA listeners, & get_db dependency
 │   ├── models.py           # Database entities (Apartment, Booking, BookingStatus)
 │   ├── schemas.py          # Pydantic schemas with examples & error structures
-│   ├── static/             # Single-Page Web Application Frontend
-│   │   ├── index.html      # Responsive HTML UI with forms and modals
-│   │   ├── styles.css      # Design-token modern CSS styles
-│   │   └── app.js          # Client-side workflows & Fetch API logic
 │   ├── services/
 │   │   ├── __init__.py
 │   │   ├── apartment_service.py # Apartment catalog rules & availability search
@@ -248,6 +299,7 @@ apartment-booking/
     ├── test_bookings.py    # US2 booking lifecycle, pricing, and error handling tests
     ├── test_overlap.py     # US4 comprehensive overlap collision tests
     ├── test_web_ui.py      # Automated tests for HTML single-page app & static assets
+    ├── test_microservices.py # Service split, shared database, gateway & compose configuration
     └── test_openapi.py     # OpenAPI schema validation & documentation tests
 ```
 
@@ -255,12 +307,12 @@ apartment-booking/
 
 ## 8. 🚀 Docker Quickstart (Fresh Checkout Commands)
 
-For a fresh checkout, run the entire application, database, and interactive web interface in isolated containers with persistent storage using Docker Compose.
+For a fresh checkout, run the gateway, the web interface and both backend services in containers with persistent storage using Docker Compose. Everything is reached through the gateway at the same address.
 
 ### App Web Address & Documentation URLs:
 - 🌐 **Web Application UI:** [http://localhost:8000](http://localhost:8000)
 - 📘 **Interactive Swagger UI (OpenAPI 3.1):** [http://localhost:8000/docs](http://localhost:8000/docs)
-- 📕 **ReDoc Documentation:** [http://localhost:8000/redoc](http://localhost:8000/redoc)
+- ❤️ **Health:** [/health](http://localhost:8000/health) (gateway), [/health/apartments](http://localhost:8000/health/apartments), [/health/bookings](http://localhost:8000/health/bookings)
 - 📄 **Raw OpenAPI Spec:** [http://localhost:8000/openapi.json](http://localhost:8000/openapi.json)
 
 ### Exact Commands for Fresh Checkout:
@@ -275,27 +327,29 @@ For a fresh checkout, run the entire application, database, and interactive web 
    ```bash
    docker compose up --build -d
    ```
-   *Builds the container from `python:3.12-slim`, mounts persistent volume `apartment_data:/app/data` and live source `./app:/app/app`, runs startup table migrations, and starts Uvicorn with auto-reload on port `8000`.*
+   *Builds three images (backend, frontend, gateway) and starts four containers: `apartments-service` and `bookings-service` (same backend image, both on volume `apartment_data:/app/data`), `frontend`, and `gateway` on port `8000`. The gateway starts after the other three are healthy.*
+
+   > Switching from an older version that had a single `web` container? Run `docker compose down --remove-orphans` once first, so the old container releases port 8000.
 
 2. **Verify Container Health & Running Status:**
    ```bash
    docker compose ps
    ```
-   *The container status will show `Up (healthy)` once the internal urllib healthcheck succeeds.*
+   *All four containers show `Up (healthy)`; only `gateway` lists a published port (`0.0.0.0:8000->80/tcp`).*
+
+   See which container handled each request: `docker compose logs -f gateway`
 
 3. **Run Automated Test Suite Inside Container:**
    ```bash
-   docker compose exec web pytest
-   # Or from a cold container run:
-   docker compose run --rm web pytest
+   docker compose exec apartments-service pytest
    ```
-   *Executes the unit, integration, and UI tests inside the container. The two demo-script tests are skipped there because the slim image has no `curl`; all others pass.*
+   *Executes the unit and integration tests inside the backend container. The web UI tests are skipped there (the frontend has its own container) and so are the demo-script tests (the slim image has no `curl`); all others pass. Run `pytest` on the host to include them.*
 
 4. **Stop the Application (Preserving Database Data):**
    ```bash
    docker compose down
    ```
-   *Safely stops the container while keeping your database completely preserved in the named Docker volume `apartment_data`.*
+   *Stops all containers while keeping the database preserved in the named Docker volume `apartment_data`.*
 
 5. **Stop and Reset Database Volume (Fresh Clean State):**
    ```bash
@@ -303,9 +357,10 @@ For a fresh checkout, run the entire application, database, and interactive web 
    ```
 
 ### ⚡ Live Updates & Hot-Reloading (No Restart Needed):
-- **Instant Code Reflection:** The host directory `./app` is bind-mounted directly into the container (`/app/app`), so any file saved on your host machine is immediately visible inside the container.
-- **Auto-Reloading Backend:** Uvicorn runs with `--reload`, automatically detecting Python file changes and restarting the server without downtime.
-- **Browser Live Refresh (SSE):** The frontend connects to `/dev/live-reload` via Server-Sent Events. When any HTML, CSS, JavaScript, or Python file is saved on the host, the browser page refreshes automatically without needing to restart Docker or manually reload the page.
+- **Instant Code Reflection:** `./app` is bind-mounted into both backend services and `./frontend/public` into the frontend container, so saved files are visible immediately.
+- **Auto-Reloading Backend:** both services run Uvicorn with `--reload` and restart on Python file changes.
+- **Frontend changes:** reload the browser page to see HTML, CSS or JavaScript changes.
+- **Browser Live Refresh (SSE):** only with the local development server (`uvicorn app.main:app --reload`, Section 9). The page checks `/dev/live-reload/ping` and enables automatic refresh only when it is available, so behind the gateway nothing reloads by itself.
 - **No-Cache Static Headers:** Static files and HTML responses include `Cache-Control: no-cache, no-store, must-revalidate` preventing stale browser caching on reload.
 
 ---
@@ -733,11 +788,11 @@ The application guarantees that all catalog listings and reservations survive ap
      -H "Content-Type: application/json" \
      -d '{"title": "Chalet Persistent", "address": "Via Roma 1, Bolzano", "price_per_night": 180.0, "max_guests": 4}'
    ```
-3. Stop and remove the running container:
+3. Stop and remove all running containers:
    ```bash
    docker compose down
    ```
-4. Recreate and start the container afresh:
+4. Recreate and start the containers afresh:
    ```bash
    docker compose up -d
    ```
@@ -745,7 +800,7 @@ The application guarantees that all catalog listings and reservations survive ap
    ```bash
    curl -s http://localhost:8000/apartments
    ```
-   **Result:** The listing created before container destruction is still fully present. The named volume `apartment_data` securely retained `/app/data/apartments.db`.
+   **Result:** The listing created before container destruction is still fully present. The named volume `apartment_data`, shared by `apartments-service` and `bookings-service`, retained `/app/data/apartments.db`.
 
 ---
 
@@ -788,9 +843,7 @@ pytest --cov=app --cov-report=term-missing
 
 ### Run Tests Inside Docker Container:
 ```bash
-docker compose exec web pytest
-# Or from a cold container run:
-docker compose run --rm web pytest
+docker compose exec apartments-service pytest
 ```
 
 ### Test Suite Highlights:
@@ -823,10 +876,11 @@ Removes all containers, internal networks, and the `apartment_data` persistent v
 | **Web Application with Forms for Existing Workflows** | Single-page responsive web app at `/` with forms for searching, booking, adding/editing apartments, and modifying/cancelling reservations ([Section 10](#10--interactive-web-application-forms--workflows)). | Open [http://localhost:8000](http://localhost:8000) in browser; run `tests/test_web_ui.py`. | ✅ |
 | **Resource-Oriented REST API** | Semantic URLs (`/apartments`, `/bookings`), standard HTTP methods (`GET`, `POST`, `PUT`, `DELETE`), clean JSON bodies, standard status codes (`200`, `201`, `204`, `400`, `404`, `409`, `422`) ([Section 11](#11--resource-oriented-rest-api--openapi-specification)). | Read Section 11; explore `/docs`. | ✅ |
 | **Documented OpenAPI Specification** | Enriched OpenAPI 3.1 documentation with parameters, realistic examples, and error schemas (`400`, `404`, `409`, `422`). Exported to `docs/openapi.json` and `docs/openapi.yaml`. | Open [http://localhost:8000/docs](http://localhost:8000/docs); run `tests/test_openapi.py`. | ✅ |
-| **Unit & Integration Tests for Key Rules** | 170+ automated tests (~91% line & branch coverage) testing date math, overlap formulas, cancellation release, deletion protection, and web UI. | Run `pytest -v` or `docker compose exec web pytest`. | ✅ |
+| **Unit & Integration Tests for Key Rules** | 170+ automated tests (~91% line & branch coverage) testing date math, overlap formulas, cancellation release, deletion protection, and web UI. | Run `pytest -v` or `docker compose exec apartments-service pytest`. | ✅ |
 | **Persistent Docker Volumes for Databases** | Docker Compose configured with named volume `apartment_data:/app/data` backing SQLite ([Section 8](#8--docker-quickstart-fresh-checkout-commands), [Section 13](#13-verifying-persistent-storage-across-restarts--docker-volumes)). | Run `docker compose down` then `docker compose up -d` and inspect data. | ✅ |
 | **Verified Workflows Started with Docker Compose** | Multi-platform container based on `python:3.12-slim` with automated healthcheck and complete workflow support. | Run `docker compose up --build -d` and try web app or curl. | ✅ |
 | **Documented Exact Commands & Web Address** | Exact commands to start, stop, and test from a fresh checkout documented alongside web address `http://localhost:8000` ([Section 8](#8--docker-quickstart-fresh-checkout-commands)). | Follow Section 8 from a clean shell. | ✅ |
+| **Gateway, Separate Frontend & Backend Split** | nginx gateway as the single entry point; frontend in its own container; `apartments-service` and `bookings-service` in separate containers sharing one database ([Section 6](#6-architecture--database-persistence)). | `docker compose ps` (4 containers, only gateway published); `docker compose logs gateway`; `tests/test_microservices.py`. | ✅ |
 
 ---
 
@@ -836,7 +890,7 @@ Every push and every pull request (merge request on GitLab) runs two workflows a
 
 | Workflow | File | What it checks | Fails when |
 | :--- | :--- | :--- | :--- |
-| **Build & Unit Tests** | [`.github/workflows/tests.yml`](.github/workflows/tests.yml) | Installs dependencies, checks the app and its API schema load, runs the full test suite; builds the **Docker image**, runs the tests **inside the image**, starts a container and calls `/health` | Any test fails, the image does not build, or the container is not healthy |
+| **Build & Unit Tests** | [`.github/workflows/tests.yml`](.github/workflows/tests.yml) | Installs dependencies, checks the app and its API schema load, runs the full test suite; builds the **Docker image**, runs the tests **inside the image**, starts a container and calls `/health`; starts the **whole Compose stack** and runs `scripts/demo.sh` **through the gateway**, then restarts it to check the shared volume | Any test fails, an image does not build, a container is not healthy, or a demo step fails through the gateway |
 | **Coverage Gate** | [`.github/workflows/coverage.yml`](.github/workflows/coverage.yml) | Runs the tests with coverage measurement (line + branch) | Coverage of `app/` drops below **80 %** (currently ~91 %) |
 
 ### Where to see the results
@@ -863,7 +917,7 @@ The same checks are defined for GitLab in [`.gitlab-ci.yml`](.gitlab-ci.yml):
 | Job | Stage | Same as |
 | :--- | :--- | :--- |
 | `unit-tests` | test | Build & Unit Tests (tests) |
-| `docker-image` | build | Build & Unit Tests (Docker image, built with Kaniko) |
+| `docker-image: [backend, frontend, gateway]` | build | Build & Unit Tests (all three images, built with Kaniko) |
 | `coverage-check` | quality | Coverage Gate |
 
 1. In the university GitLab: **New project → Import project → Repository by URL**, URL `https://github.com/rmnfdrzq/apartment-booking.git`.

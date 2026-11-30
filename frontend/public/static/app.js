@@ -1182,6 +1182,13 @@ async function handleCancelBooking(bookingId) {
 function setupLiveReload() {
   if (typeof EventSource === 'undefined') return;
 
+  // Live reload exists only on the local development server (uvicorn app.main:app).
+  // Behind the gateway the ping returns 404, so nothing is started.
+  const isDevServerUp = () =>
+    fetch('/dev/live-reload/ping', { cache: 'no-store' })
+      .then((res) => res.ok)
+      .catch(() => false);
+
   let isReconnecting = false;
   function connect() {
     const es = new EventSource('/dev/live-reload');
@@ -1197,20 +1204,23 @@ function setupLiveReload() {
       es.close();
       if (!isReconnecting) {
         isReconnecting = true;
-        // Server might be restarting (e.g. uvicorn reload). Try to reconnect and refresh
-        setTimeout(() => {
-          fetch('/')
-            .then(() => window.location.reload())
-            .catch(() => {
-              isReconnecting = false;
-              setTimeout(connect, 1000);
-            });
+        // Server might be restarting (e.g. uvicorn reload). Reload once it answers again.
+        setTimeout(function retry() {
+          isDevServerUp().then((up) => {
+            if (up) {
+              window.location.reload();
+            } else {
+              setTimeout(retry, 1000);
+            }
+          });
         }, 800);
       }
     };
   }
 
-  connect();
+  isDevServerUp().then((up) => {
+    if (up) connect();
+  });
 }
 
 // -----------------------------------------------------------------------------
