@@ -17,6 +17,12 @@ from app.microservices.bookings import app as bookings_app
 from tests.conftest import TestingSessionLocal
 
 ROOT = Path(__file__).resolve().parent.parent
+
+# Deployment files are not part of the backend image; these checks run on a full checkout.
+requires_deployment_files = pytest.mark.skipif(
+    not (ROOT / "gateway" / "nginx.conf").is_file() or not (ROOT / "docker-compose.yml").is_file(),
+    reason="gateway and compose files are not in the backend image",
+)
 APARTMENT = {"title": "Old Town Studio", "address": "Pilies g. 1, Vilnius", "price_per_night": 100.0, "max_guests": 2}
 
 
@@ -118,16 +124,19 @@ def _gateway_routes() -> dict[str, str]:
     return routes
 
 
+@requires_deployment_files
 def test_gateway_routes_each_resource_to_its_service() -> None:
     assert _gateway_routes() == {"/apartments": "apartments_service", "/bookings": "bookings_service"}
 
 
+@requires_deployment_files
 def test_every_api_path_has_a_gateway_route() -> None:
     routes = _gateway_routes()
     for path in _paths(monolith) - {"/health"}:
         assert any(path == prefix or path.startswith(prefix + "/") for prefix in routes), path
 
 
+@requires_deployment_files
 def test_only_the_gateway_is_published_and_services_share_the_volume() -> None:
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
     services = compose["services"]
