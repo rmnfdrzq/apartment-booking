@@ -2,6 +2,8 @@
 
 from fastapi.testclient import TestClient
 
+from tests.conftest import requires_frontend
+
 
 def test_health_check_returns_200(client: TestClient) -> None:
     """Verify /health returns HTTP 200 with service information."""
@@ -13,6 +15,7 @@ def test_health_check_returns_200(client: TestClient) -> None:
     assert "version" in data
 
 
+@requires_frontend
 def test_root_serves_web_app(client: TestClient) -> None:
     """Verify / serves the single-page web application frontend."""
     response = client.get("/")
@@ -22,6 +25,7 @@ def test_root_serves_web_app(client: TestClient) -> None:
     assert "search-form" in response.text
 
 
+@requires_frontend
 def test_root_supports_head_request(client: TestClient) -> None:
     """Verify / responds to HTTP HEAD for health checkers and uptime monitors."""
     response = client.head("/")

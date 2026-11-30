@@ -2,6 +2,10 @@
 
 from fastapi.testclient import TestClient
 
+from tests.conftest import requires_frontend
+
+pytestmark = requires_frontend
+
 
 def test_web_ui_root_serves_html(client: TestClient) -> None:
     """Verify GET / delivers the main HTML single-page application with HTTP 200 and no-cache headers."""

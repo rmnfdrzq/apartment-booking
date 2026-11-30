@@ -2,6 +2,7 @@
 
 import os
 from collections.abc import Generator
+from pathlib import Path
 
 # Force in-memory SQLite for all test executions BEFORE app imports
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
@@ -63,3 +64,12 @@ def client(db_session: Session) -> Generator[TestClient, None, None]:
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()
+
+
+# Frontend files live in frontend/public; the backend Docker image does not contain them
+# (the frontend has its own container), so UI tests are skipped there.
+FRONTEND_INDEX = Path(__file__).resolve().parent.parent / "frontend" / "public" / "index.html"
+requires_frontend = pytest.mark.skipif(
+    not FRONTEND_INDEX.is_file(),
+    reason="frontend files are served by the frontend container, not by the backend image",
+)
