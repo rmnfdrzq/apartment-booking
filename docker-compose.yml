@@ -1,26 +1,67 @@
+# Apartment Booking: gateway + frontend + two backend services sharing one database.
+#
+#   browser ──> gateway (nginx, http://localhost:8000)
+#                 ├── /apartments...  ──> apartments-service ─┐
+#                 ├── /bookings...    ──> bookings-service  ──┼──> SQLite on volume apartment_data
+#                 └── everything else ──> frontend (nginx)    │
+#
+# Only the gateway is published on the host; the other containers are internal.
+
+x-backend: &backend
+  build:
+    context: .
+    dockerfile: Dockerfile
+  image: apartment-booking-backend
+  restart: unless-stopped
+  environment:
+    - DATABASE_URL=sqlite:////app/data/apartments.db
+  volumes:
+    - apartment_data:/app/data # the same database file for both services
+    - ./app:/app/app # live code updates during development (uvicorn --reload)
+  healthcheck:
+    test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+    interval: 10s
+    timeout: 3s
+    retries: 3
+    start_period: 5s
+
 services:
-  web:
+  apartments-service:
+    <<: *backend
+    container_name: apartment-booking-apartments
+    command: ["uvicorn", "app.microservices.apartments:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+
+  bookings-service:
+    <<: *backend
+    container_name: apartment-booking-bookings
+    command: ["uvicorn", "app.microservices.bookings:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    depends_on:
+      apartments-service:
+        condition: service_healthy # database schema is created once, by apartments-service
+
+  frontend:
+    build:
+      context: ./frontend
+    container_name: apartment-booking-frontend
+    restart: unless-stopped
+    volumes:
+      - ./frontend/public:/usr/share/nginx/html:ro # live frontend updates during development
+
+  gateway:
     build:
       context: .
-      dockerfile: Dockerfile
-    container_name: apartment-booking-web
+      dockerfile: gateway/Dockerfile
+    container_name: apartment-booking-gateway
     restart: unless-stopped
     ports:
-      - "8000:8000"
-    environment:
-      - DATABASE_URL=sqlite:////app/data/apartments.db
-      - APP_TITLE=Apartment Booking API
-      - APP_VERSION=1.0.0
-    volumes:
-      - apartment_data:/app/data
-      - ./app:/app/app
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
-    healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
-      interval: 10s
-      timeout: 3s
-      retries: 3
-      start_period: 5s
+      - "8000:80"
+    depends_on:
+      apartments-service:
+        condition: service_healthy
+      bookings-service:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
 
 volumes:
   apartment_data:
