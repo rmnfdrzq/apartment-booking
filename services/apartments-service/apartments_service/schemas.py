@@ -315,3 +315,23 @@ class ValidationErrorResponse(BaseModel):
             }
         }
     )
+
+
+# -----------------------------------------------------------------------------
+# Internal API schemas (service-to-service only)
+# -----------------------------------------------------------------------------
+
+
+class ApartmentQuote(BaseModel):
+    """Authoritative existence/price answer for bookings-service."""
+
+    apartment_id: str
+    price_per_night: float
+    max_guests: int
+    status: str
+
+
+class PurgedBookings(BaseModel):
+    """Result of an idempotent booking purge request."""
+
+    deleted: int

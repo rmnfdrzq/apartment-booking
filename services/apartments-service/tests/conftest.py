@@ -5,6 +5,7 @@ from collections.abc import Generator
 
 # Force in-memory SQLite BEFORE the service imports its settings.
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+os.environ["INTERNAL_API_TOKEN"] = "test-internal-token"
 os.environ.pop("RABBITMQ_URL", None)
 os.environ.pop("EVENTS_ENABLED", None)
 

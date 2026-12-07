@@ -315,3 +315,33 @@ class ValidationErrorResponse(BaseModel):
             }
         }
     )
+
+
+# -----------------------------------------------------------------------------
+# Internal API schemas (service-to-service only)
+# -----------------------------------------------------------------------------
+
+
+class ActiveBookingsResponse(BaseModel):
+    """Active confirmed stays for an apartment, used by the delete guard."""
+
+    apartment_id: str
+    as_of: date
+    active: int
+
+
+class PurgedBookings(BaseModel):
+    """Result of an idempotent booking purge request."""
+
+    deleted: int
+
+
+class OccupancyItem(BaseModel):
+    """One booking as exposed to the apartments occupancy projection."""
+
+    booking_id: str
+    apartment_id: str
+    start_date: date
+    end_date: date
+    status: BookingStatus
+    version: int
