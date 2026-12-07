@@ -102,11 +102,10 @@ def search_apartments(
     limit: int = Query(100, ge=1, le=500, description="Maximum number of apartments to return"),
     offset: int = Query(0, ge=0, description="Number of apartments to skip"),
     db: Session = Depends(get_db),
-    client: BookingsClient = Depends(get_bookings_client),
 ) -> List[Apartment]:
     """Search apartments available for the whole date range."""
     return apartment_service.search_available_apartments(
-        db, start_date, end_date, client, limit=limit, offset=offset
+        db, start_date, end_date, limit=limit, offset=offset
     )
 
 

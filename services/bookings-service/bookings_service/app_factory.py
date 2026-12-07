@@ -4,8 +4,9 @@ Schema creation belongs to Alembic; the lifespan only prepares the data
 directory and releases database connections on shutdown.
 """
 
+import asyncio
 import math
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -35,12 +36,24 @@ TAG_SYSTEM = {
 }
 
 
+BackgroundTask = Callable[[asyncio.Event], Awaitable[None]]
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, Any]:
-    """Prepare the data directory on startup, release connections on shutdown."""
+    """Prepare storage, run event workers, release resources on shutdown."""
     settings.ensure_data_dir()
-    yield
-    engine.dispose()
+    stop = asyncio.Event()
+    tasks = [asyncio.create_task(worker(stop)) for worker in app.state.background_tasks]
+    try:
+        yield
+    finally:
+        stop.set()
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        engine.dispose()
 
 
 def _json_safe(value: Any) -> Any:
@@ -72,6 +85,7 @@ def create_app(
     routers: Sequence[APIRouter],
     tags: Sequence[dict[str, str]],
     title: str | None = None,
+    background_tasks: Sequence[BackgroundTask] = (),
 ) -> FastAPI:
     """Create a FastAPI app with the given routers plus the shared /health endpoint.
 
@@ -87,6 +101,7 @@ def create_app(
         openapi_url="/openapi.json",
         lifespan=lifespan,
     )
+    app.state.background_tasks = tuple(background_tasks)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],

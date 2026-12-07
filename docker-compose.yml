@@ -13,8 +13,8 @@
 services:
   apartments-service:
     build:
-      context: ./services/apartments-service
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/apartments-service/Dockerfile
     image: apartment-booking-apartments-service
     container_name: apartment-booking-apartments
     restart: unless-stopped
@@ -22,8 +22,12 @@ services:
       - APARTMENTS_DATABASE_URL=sqlite:////app/data/apartments.db
       - BOOKINGS_SERVICE_URL=http://bookings-service:8000
       - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-dev-internal-token}
+      - RABBITMQ_URL=amqp://${RABBITMQ_USER:-app}:${RABBITMQ_PASSWORD:-app}@rabbitmq:5672/
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318
       - OTEL_TRACES_SAMPLE_RATIO=1.0
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
     volumes:
       - apartments_data:/app/data
       - ./services/apartments-service/apartments_service:/app/apartments_service
@@ -36,8 +40,8 @@ services:
 
   bookings-service:
     build:
-      context: ./services/bookings-service
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/bookings-service/Dockerfile
     image: apartment-booking-bookings-service
     container_name: apartment-booking-bookings
     restart: unless-stopped
@@ -45,8 +49,12 @@ services:
       - BOOKINGS_DATABASE_URL=sqlite:////app/data/bookings.db
       - APARTMENTS_SERVICE_URL=http://apartments-service:8000
       - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-dev-internal-token}
+      - RABBITMQ_URL=amqp://${RABBITMQ_USER:-app}:${RABBITMQ_PASSWORD:-app}@rabbitmq:5672/
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318
       - OTEL_TRACES_SAMPLE_RATIO=1.0
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
     volumes:
       - bookings_data:/app/data
       - ./services/bookings-service/bookings_service:/app/bookings_service
@@ -56,6 +64,24 @@ services:
       timeout: 3s
       retries: 3
       start_period: 5s
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    container_name: apartment-booking-rabbitmq
+    restart: unless-stopped
+    environment:
+      - RABBITMQ_DEFAULT_USER=${RABBITMQ_USER:-app}
+      - RABBITMQ_DEFAULT_PASS=${RABBITMQ_PASSWORD:-app}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    ports:
+      - "15672:15672" # RabbitMQ management UI: http://localhost:15672
 
   frontend:
     build:
@@ -98,3 +124,5 @@ volumes:
     name: apartments_data
   bookings_data:
     name: bookings_data
+  rabbitmq_data:
+    name: rabbitmq_data

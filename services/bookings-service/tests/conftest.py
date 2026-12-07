@@ -70,6 +70,12 @@ test_engine = create_engine(
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
 
 
+@pytest.fixture
+def session_factory(db_session: Session):
+    """Factory bound to the same in-memory database the API fixtures use."""
+    return TestingSessionLocal
+
+
 @pytest.fixture(scope="function")
 def db_session() -> Generator[Session, None, None]:
     """Provide a clean in-memory database with a fresh schema per test."""

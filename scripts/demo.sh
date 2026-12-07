@@ -48,7 +48,8 @@ fi
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/apartment-demo.XXXXXX")"
 RESPONSE_FILE="$TMP_DIR/response.json"
 SERVER_LOG="$TMP_DIR/server.log"
-DB_FILE="$TMP_DIR/demo.db"
+APARTMENTS_DB_FILE="$TMP_DIR/apartments.db"
+BOOKINGS_DB_FILE="$TMP_DIR/bookings.db"
 SERVER_PID=""
 CHECKS=0
 RESP_STATUS=""
@@ -119,6 +120,26 @@ expect_status() {
     fi
 }
 
+# wait_search "description" EXPECTED EXPR [ARG...]
+# Polls the current search URL for up to 3 s, because projection updates are
+# asynchronous even when the outbox relay is fast.
+wait_search() {
+    local description="$1" expected="$2" expr="$3"
+    shift 3
+    local deadline=$((SECONDS + 3))
+    while :; do
+        request GET "$SEARCH"
+        if [ "$(json "$expr" "$@" 2>/dev/null)" = "$expected" ]; then
+            pass "$description"
+            return 0
+        fi
+        if [ "$SECONDS" -ge "$deadline" ]; then
+            fail "$description"
+        fi
+        sleep 0.2
+    done
+}
+
 # check "description" ACTUAL EXPECTED
 check() {
     if [ "$2" = "$3" ]; then
@@ -136,7 +157,8 @@ booking_body() { # apartment_id guest_name email start end
 # --- server lifecycle --------------------------------------------------------------
 
 start_server() {
-    DATABASE_URL="sqlite:///$DB_FILE" \
+    APARTMENTS_DATABASE_URL="sqlite:///$APARTMENTS_DB_FILE" \
+    BOOKINGS_DATABASE_URL="sqlite:///$BOOKINGS_DB_FILE" \
     APARTMENTS_SERVICE_URL="http://127.0.0.1:$PORT" \
     BOOKINGS_SERVICE_URL="http://127.0.0.1:$PORT" \
     INTERNAL_API_TOKEN="demo-internal-token" \
@@ -259,8 +281,7 @@ ELENA="$(json 'd["id"]')"
 check "total price = 4 nights × 120" "$(json 'd["total_price"]')" "480.0"
 check "booking is CONFIRMED" "$(json 'd["status"]')" "CONFIRMED"
 
-request GET "$SEARCH"
-check "Sunny Alpine Studio no longer shows up in search" "$(json 'a[0] in [x["id"] for x in d]' "$APT1")" "false"
+wait_search "Sunny Alpine Studio no longer shows up in search" false 'a[0] in [x["id"] for x in d]' "$APT1"
 
 # --- 5. overlap prevention (US4) ---------------------------------------------------
 
@@ -305,10 +326,8 @@ check "booking is CANCELLED" "$(json 'd["status"]')" "CANCELLED"
 # --- 9. search again (US3) ---------------------------------------------------------
 
 step "9. Search again: Sunny Alpine Studio is free again (US3)"
-request GET "$SEARCH"
-expect_status 200 "GET /apartments/search $D30 → $D34"
-check "Sunny Alpine Studio is available" "$(json 'a[0] in [x["id"] for x in d]' "$APT1")" "true"
-check "City Loft is not available (Bob's stay)" "$(json 'a[0] in [x["id"] for x in d]' "$APT2")" "false"
+wait_search "Sunny Alpine Studio is available" true 'a[0] in [x["id"] for x in d]' "$APT1"
+wait_search "City Loft is not available (Bob's stay)" false 'a[0] in [x["id"] for x in d]' "$APT2"
 
 # --- 10. persistence ---------------------------------------------------------------
 
@@ -318,7 +337,11 @@ if [ "$EXTERNAL_SERVER" = "yes" ]; then
 else
     stop_server
     check "server stopped" "$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$BASE_URL/health" || true)" "000"
-    if [ -s "$DB_FILE" ]; then pass "SQLite database file exists on disk"; else fail "database file $DB_FILE is missing"; fi
+    if [ -s "$APARTMENTS_DB_FILE" ] && [ -s "$BOOKINGS_DB_FILE" ]; then
+        pass "both SQLite database files exist on disk"
+    else
+        fail "a service database file is missing ($APARTMENTS_DB_FILE / $BOOKINGS_DB_FILE)"
+    fi
     start_server
     pass "server restarted"
     request GET "/bookings/$BOB"

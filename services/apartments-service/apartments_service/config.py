@@ -38,6 +38,12 @@ class Settings:
         self.events_enabled: bool = bool(self.rabbitmq_url) and os.getenv(
             "EVENTS_ENABLED", "true"
         ).strip().lower() not in {"0", "false", "no"}
+        # Dev-only fault injection: acknowledge without applying to simulate a lost message.
+        self.events_drop: bool = os.getenv("EVENTS_DROP", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+        }
 
     def ensure_data_dir(self) -> None:
         """Create the data directory when using a file-based SQLite database."""

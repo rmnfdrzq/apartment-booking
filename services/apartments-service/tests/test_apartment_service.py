@@ -7,7 +7,7 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from apartments_service.models import Apartment
+from apartments_service.models import Apartment, BookingOccupancy, OutboxEvent
 from apartments_service.schemas import ApartmentCreate, ApartmentUpdate
 from apartments_service.services import apartment_service
 
@@ -173,6 +173,31 @@ def test_delete_apartment_defaults_to_current_date(db_session: Session, bookings
     apartment_service.delete_apartment(db_session, apt_id, bookings_client)
 
     assert db_session.get(Apartment, apt_id) is None
+
+
+def test_delete_apartment_emits_deleted_event_and_clears_its_projection(
+    db_session: Session, bookings_client: Any, occupancy: Any
+) -> None:
+    apt = make_apartment(db_session)
+    booking_id = occupancy.add_booking(apt.id, date(2026, 1, 1), date(2026, 1, 2), status="CANCELLED")
+
+    apartment_service.delete_apartment(db_session, apt.id, bookings_client, today=TODAY)
+
+    events = list(db_session.query(OutboxEvent).all())
+    assert [event.event_type for event in events] == ["apartment.deleted"]
+    assert events[0].aggregate_id == apt.id
+    assert db_session.get(BookingOccupancy, booking_id) is None
+
+
+def test_rejected_delete_leaves_no_event(db_session: Session, bookings_client: Any) -> None:
+    apt = make_apartment(db_session)
+    bookings_client.add_booking(apt.id, TODAY, date(2027, 1, 1))
+
+    with pytest.raises(HTTPException) as exc_info:
+        apartment_service.delete_apartment(db_session, apt.id, bookings_client, today=TODAY)
+
+    assert exc_info.value.status_code == 409
+    assert db_session.query(OutboxEvent).count() == 0
 
 
 def test_delete_apartment_fails_closed_when_bookings_service_is_down(

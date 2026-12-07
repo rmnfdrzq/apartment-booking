@@ -14,6 +14,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from bookings_service.clients import ApartmentNotFound, ApartmentsClient, UpstreamUnavailable
+from bookings_service.events.contracts import build_event
+from bookings_service.events.outbox import enqueue
 from bookings_service.models import Booking, BookingStatus
 from bookings_service.schemas import BookingCreate, BookingUpdate
 
@@ -90,6 +92,32 @@ def _commit_booking(
         ) from exc
 
 
+def _booking_event_data(booking: Booking) -> dict[str, Any]:
+    """Serialise the booking fields the occupancy projection needs."""
+    return {
+        "booking_id": booking.id,
+        "apartment_id": booking.apartment_id,
+        "start_date": booking.start_date.isoformat(),
+        "end_date": booking.end_date.isoformat(),
+        "status": booking.status.value,
+        "total_price": booking.total_price,
+        "version": booking.version,
+    }
+
+
+def _enqueue_booking_event(db: Session, booking: Booking, event_type: str) -> None:
+    """Add a booking lifecycle event to the outbox in the caller's transaction."""
+    enqueue(
+        db,
+        build_event(
+            event_type=event_type,
+            aggregate_id=booking.id,
+            aggregate_version=booking.version,
+            data=_booking_event_data(booking),
+        ),
+    )
+
+
 def create_booking(db: Session, data: BookingCreate, client: ApartmentsClient) -> Booking:
     """Create a booking after validating the apartment and availability."""
     if data.start_date >= data.end_date:
@@ -122,6 +150,8 @@ def create_booking(db: Session, data: BookingCreate, client: ApartmentsClient) -
         status=BookingStatus.CONFIRMED,
     )
     db.add(booking)
+    db.flush()
+    _enqueue_booking_event(db, booking, "booking.created")
     _commit_booking(db, client, data.apartment_id)
     db.refresh(booking)
     return booking
@@ -210,6 +240,8 @@ def update_booking(
         booking.total_price = round(nights * float(quote["price_per_night"]), 2)
 
     booking.version += 1
+    db.flush()
+    _enqueue_booking_event(db, booking, "booking.updated")
     _commit_booking(db, client, target_apartment_id)
     db.refresh(booking)
     return booking
@@ -227,6 +259,8 @@ def cancel_booking(db: Session, booking_id: str) -> Booking:
     if booking.status != BookingStatus.CANCELLED:
         booking.status = BookingStatus.CANCELLED
         booking.version += 1
+        db.flush()
+        _enqueue_booking_event(db, booking, "booking.cancelled")
         db.commit()
         db.refresh(booking)
 

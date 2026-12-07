@@ -28,6 +28,7 @@ from apartments_service.clients import (  # noqa: E402
 )
 from apartments_service.database import Base, get_db  # noqa: E402
 from apartments_service.main import app  # noqa: E402
+from apartments_service.models import BookingOccupancy, BookingStatus  # noqa: E402
 
 TEST_DATABASE_URL = "sqlite:///:memory:"
 
@@ -121,6 +122,59 @@ class FakeBookingsClient:
         return deleted
 
 
+class OccupancyProjection:
+    """Write rows straight into the local read model, bypassing the event bus."""
+
+    def __init__(self, db: Session) -> None:
+        self.db = db
+
+    def add_booking(
+        self,
+        apartment_id: str,
+        start: date,
+        end: date,
+        status: str = "CONFIRMED",
+        version: int = 1,
+    ) -> str:
+        booking_id = str(uuid.uuid4())
+        self.db.add(
+            BookingOccupancy(
+                booking_id=booking_id,
+                apartment_id=apartment_id,
+                start_date=start,
+                end_date=end,
+                status=BookingStatus(status),
+                version=version,
+            )
+        )
+        self.db.commit()
+        return booking_id
+
+    def _get(self, booking_id: str) -> BookingOccupancy:
+        row = self.db.get(BookingOccupancy, booking_id)
+        assert row is not None
+        return row
+
+    def cancel(self, booking_id: str) -> None:
+        row = self._get(booking_id)
+        row.status = BookingStatus.CANCELLED
+        row.version += 1
+        self.db.commit()
+
+    def move(self, booking_id: str, start: date, end: date) -> None:
+        row = self._get(booking_id)
+        row.start_date = start
+        row.end_date = end
+        row.version += 1
+        self.db.commit()
+
+
+@pytest.fixture
+def session_factory(db_session: Session):
+    """Factory bound to the same in-memory database the API fixtures use."""
+    return TestingSessionLocal
+
+
 @pytest.fixture(scope="function")
 def db_session() -> Generator[Session, None, None]:
     """Provide a clean in-memory database with a fresh schema per test."""
@@ -136,6 +190,11 @@ def db_session() -> Generator[Session, None, None]:
 @pytest.fixture
 def bookings_client() -> FakeBookingsClient:
     return FakeBookingsClient()
+
+
+@pytest.fixture
+def occupancy(db_session: Session) -> OccupancyProjection:
+    return OccupancyProjection(db_session)
 
 
 @pytest.fixture(scope="function")

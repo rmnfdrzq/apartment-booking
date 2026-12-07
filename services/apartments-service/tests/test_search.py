@@ -26,37 +26,33 @@ def add_apartment(db: Session, title: str) -> Apartment:
 
 def search_ids(
     db: Session,
-    bookings_client: Any,
     start: date = START,
     end: date = END,
     **kwargs: int,
 ) -> list[str]:
     return [
-        a.id
-        for a in apartment_service.search_available_apartments(
-            db, start, end, bookings_client, **kwargs
-        )
+        a.id for a in apartment_service.search_available_apartments(db, start, end, **kwargs)
     ]
 
 
 # --- service: availability rules ----------------------------------------------
 
 
-def test_search_returns_empty_list_when_no_apartments(db_session: Session, bookings_client: Any) -> None:
-    assert search_ids(db_session, bookings_client) == []
+def test_search_returns_empty_list_when_no_apartments(db_session: Session, occupancy: Any) -> None:
+    assert search_ids(db_session) == []
 
 
-def test_search_returns_apartment_without_bookings(db_session: Session, bookings_client: Any) -> None:
+def test_search_returns_apartment_without_bookings(db_session: Session, occupancy: Any) -> None:
     apartment = add_apartment(db_session, "Free")
-    assert search_ids(db_session, bookings_client) == [apartment.id]
+    assert search_ids(db_session) == [apartment.id]
 
 
-def test_search_returns_only_available_apartments(db_session: Session, bookings_client: Any) -> None:
+def test_search_returns_only_available_apartments(db_session: Session, occupancy: Any) -> None:
     free = add_apartment(db_session, "Free")
     booked = add_apartment(db_session, "Booked")
-    bookings_client.add_booking(booked.id, date(2026, 11, 12), date(2026, 11, 14))
+    occupancy.add_booking(booked.id, date(2026, 11, 12), date(2026, 11, 14))
 
-    assert search_ids(db_session, bookings_client) == [free.id]
+    assert search_ids(db_session) == [free.id]
 
 
 @pytest.mark.parametrize(
@@ -70,12 +66,12 @@ def test_search_returns_only_available_apartments(db_session: Session, bookings_
     ],
 )
 def test_search_excludes_apartment_with_overlapping_booking(
-    db_session: Session, bookings_client: Any, start: date, end: date
+    db_session: Session, occupancy: Any, start: date, end: date
 ) -> None:
     apartment = add_apartment(db_session, "Booked")
-    bookings_client.add_booking(apartment.id, start, end)
+    occupancy.add_booking(apartment.id, start, end)
 
-    assert search_ids(db_session, bookings_client) == []
+    assert search_ids(db_session) == []
 
 
 @pytest.mark.parametrize(
@@ -88,64 +84,52 @@ def test_search_excludes_apartment_with_overlapping_booking(
     ],
 )
 def test_search_includes_apartment_with_adjacent_or_distant_booking(
-    db_session: Session, bookings_client: Any, start: date, end: date
+    db_session: Session, occupancy: Any, start: date, end: date
 ) -> None:
     apartment = add_apartment(db_session, "Turnaround")
-    bookings_client.add_booking(apartment.id, start, end)
+    occupancy.add_booking(apartment.id, start, end)
 
-    assert search_ids(db_session, bookings_client) == [apartment.id]
+    assert search_ids(db_session) == [apartment.id]
 
 
-def test_search_includes_apartment_with_cancelled_booking(db_session: Session, bookings_client: Any) -> None:
+def test_search_includes_apartment_with_cancelled_booking(db_session: Session, occupancy: Any) -> None:
     apartment = add_apartment(db_session, "Cancelled stay")
-    bookings_client.add_booking(apartment.id, START, END, status="CANCELLED")
+    occupancy.add_booking(apartment.id, START, END, status="CANCELLED")
 
-    assert search_ids(db_session, bookings_client) == [apartment.id]
+    assert search_ids(db_session) == [apartment.id]
 
 
 def test_search_excludes_when_any_of_several_bookings_overlaps(
-    db_session: Session, bookings_client: Any
+    db_session: Session, occupancy: Any
 ) -> None:
     apartment = add_apartment(db_session, "Busy")
-    bookings_client.add_booking(apartment.id, date(2026, 11, 1), date(2026, 11, 5))
-    bookings_client.add_booking(apartment.id, START, END, status="CANCELLED")
-    bookings_client.add_booking(apartment.id, date(2026, 11, 14), date(2026, 11, 16))
+    occupancy.add_booking(apartment.id, date(2026, 11, 1), date(2026, 11, 5))
+    occupancy.add_booking(apartment.id, START, END, status="CANCELLED")
+    occupancy.add_booking(apartment.id, date(2026, 11, 14), date(2026, 11, 16))
 
-    assert search_ids(db_session, bookings_client) == []
+    assert search_ids(db_session) == []
 
 
-def test_search_paginates_in_catalog_order(db_session: Session, bookings_client: Any) -> None:
+def test_search_paginates_in_catalog_order(db_session: Session, occupancy: Any) -> None:
     apartments = [add_apartment(db_session, f"Apartment {i}") for i in range(5)]
-    bookings_client.add_booking(apartments[1].id, START, END)
+    occupancy.add_booking(apartments[1].id, START, END)
     expected = [a.id for a in sorted(apartments, key=lambda a: (a.created_at, a.id)) if a.id != apartments[1].id]
 
     assert (
-        search_ids(db_session, bookings_client, limit=2, offset=0)
-        + search_ids(db_session, bookings_client, limit=2, offset=2)
+        search_ids(db_session, limit=2, offset=0)
+        + search_ids(db_session, limit=2, offset=2)
         == expected
     )
-    assert search_ids(db_session, bookings_client, limit=2, offset=4) == []
+    assert search_ids(db_session, limit=2, offset=4) == []
 
 
 @pytest.mark.parametrize(("start", "end"), [(END, START), (START, START)])
 def test_search_rejects_invalid_date_window(
-    db_session: Session, bookings_client: Any, start: date, end: date
+    db_session: Session, occupancy: Any, start: date, end: date
 ) -> None:
     with pytest.raises(HTTPException) as exc_info:
-        apartment_service.search_available_apartments(db_session, start, end, bookings_client)
+        apartment_service.search_available_apartments(db_session, start, end)
     assert exc_info.value.status_code == 400
-
-
-def test_search_fails_closed_when_bookings_service_is_down(
-    db_session: Session, bookings_client: Any
-) -> None:
-    add_apartment(db_session, "Free")
-    bookings_client.unavailable = True
-
-    with pytest.raises(HTTPException) as exc_info:
-        apartment_service.search_available_apartments(db_session, START, END, bookings_client)
-
-    assert exc_info.value.status_code == 503
 
 
 # --- API: GET /apartments/search ----------------------------------------------
@@ -168,11 +152,11 @@ def search(client: TestClient, start: date = START, end: date = END, **params: A
 
 
 def test_search_endpoint_returns_available_apartments(
-    client: TestClient, bookings_client: Any
+    client: TestClient, occupancy: Any
 ) -> None:
     free = create_apartment(client, "Free")
     booked = create_apartment(client, "Booked")
-    bookings_client.add_booking(booked["id"], START, END)
+    occupancy.add_booking(booked["id"], START, END)
 
     response = search(client)
 
@@ -190,51 +174,38 @@ def test_search_route_is_not_shadowed_by_apartment_id_route(client: TestClient) 
 
 
 def test_search_endpoint_includes_apartment_again_after_cancellation(
-    client: TestClient, bookings_client: Any
+    client: TestClient, occupancy: Any
 ) -> None:
     apartment = create_apartment(client, "Popular")
-    booking_id = bookings_client.add_booking(apartment["id"], START, END)
+    booking_id = occupancy.add_booking(apartment["id"], START, END)
     assert search(client).json() == []
 
-    bookings_client.cancel(booking_id)
+    occupancy.cancel(booking_id)
 
     assert [a["id"] for a in search(client).json()] == [apartment["id"]]
 
 
 def test_search_endpoint_reflects_changed_booking_dates(
-    client: TestClient, bookings_client: Any
+    client: TestClient, occupancy: Any
 ) -> None:
     apartment = create_apartment(client, "Moved stay")
-    booking_id = bookings_client.add_booking(apartment["id"], START, END)
+    booking_id = occupancy.add_booking(apartment["id"], START, END)
 
-    bookings_client.move(booking_id, date(2026, 12, 1), date(2026, 12, 5))
+    occupancy.move(booking_id, date(2026, 12, 1), date(2026, 12, 5))
 
     assert [a["id"] for a in search(client).json()] == [apartment["id"]]
 
 
-def test_search_results_match_occupancy_projection(
-    client: TestClient, bookings_client: Any
-) -> None:
-    """US3 must exclude exactly the apartments that the booking engine reports busy."""
+def test_search_matches_confirmed_projection(client: TestClient, occupancy: Any) -> None:
+    """US3 must exclude exactly the apartments with a confirmed overlapping stay."""
     apartments = [create_apartment(client, f"Apartment {i}") for i in range(4)]
-    bookings_client.add_booking(apartments[0]["id"], date(2026, 11, 8), date(2026, 11, 11))
-    bookings_client.add_booking(apartments[1]["id"], date(2026, 11, 5), date(2026, 11, 10))
-    bookings_client.add_booking(apartments[2]["id"], date(2026, 11, 14), date(2026, 11, 20))
+    occupancy.add_booking(apartments[0]["id"], date(2026, 11, 8), date(2026, 11, 11))
+    occupancy.add_booking(apartments[1]["id"], date(2026, 11, 5), date(2026, 11, 10))
+    occupancy.add_booking(apartments[2]["id"], date(2026, 11, 14), date(2026, 11, 20))
 
     found = {a["id"] for a in search(client).json()}
 
     assert found == {apartments[1]["id"], apartments[3]["id"]}
-
-
-def test_search_endpoint_returns_503_when_bookings_service_is_down(
-    client: TestClient, bookings_client: Any
-) -> None:
-    bookings_client.unavailable = True
-
-    response = search(client)
-
-    assert response.status_code == 503
-    assert response.headers["retry-after"] == "5"
 
 
 @pytest.mark.parametrize(("start", "end"), [(END, START), (START, START)])

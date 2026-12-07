@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://apartment-booking.local/contracts/events/envelope.schema.json",
+  "title": "EventEnvelope",
+  "description": "Common envelope for every event exchanged on the apartment-booking topic exchange.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "event_id",
+    "event_type",
+    "schema_version",
+    "occurred_at",
+    "aggregate_id",
+    "aggregate_version",
+    "producer",
+    "data"
+  ],
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Globally unique id used for consumer-side deduplication."
+    },
+    "event_type": {
+      "type": "string",
+      "enum": [
+        "booking.created",
+        "booking.updated",
+        "booking.cancelled",
+        "apartment.deleted"
+      ]
+    },
+    "schema_version": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Version of the payload contract; consumers reject unknown major versions."
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Producer clock time in UTC, ISO-8601."
+    },
+    "aggregate_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "aggregate_version": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Monotonic version of the aggregate, used to reject stale updates."
+    },
+    "producer": {
+      "type": "string",
+      "enum": ["bookings-service", "apartments-service"]
+    },
+    "correlation_id": {
+      "type": ["string", "null"],
+      "description": "Id shared by every event and request that belongs to one business operation."
+    },
+    "trace_id": {
+      "type": ["string", "null"],
+      "description": "W3C trace id, when tracing is enabled."
+    },
+    "data": {
+      "type": "object"
+    }
+  }
+}

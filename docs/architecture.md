@@ -35,13 +35,18 @@ No service opens, migrates, or queries the other service's database.
   "aggregate_id": "booking-uuid",
   "aggregate_version": 3,
   "correlation_id": "request-id",
-  "traceparent": "00-...-...-01",
+  "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
   "data": {}
 }
 ```
 
 Routing keys: `booking.created`, `booking.updated`, `booking.cancelled`, `apartment.deleted`.
-Exchange: `apartment-booking` (durable topic). Every queue has a dead-letter queue.
+Exchange: `apartment-booking` (durable topic). Every queue has a dead-letter queue
+(`apartment-booking.dead-letter`), and each consumer owns a durable queue:
+`apartments.booking-events` and `bookings.apartment-events`.
+
+Both services validate every event against
+[`contracts/events`](../contracts/events) before publishing and before applying it.
 
 Consumers deduplicate by `event_id` and ignore events whose `aggregate_version` is not
 greater than the stored version.
@@ -64,3 +69,15 @@ apartments, so a booking cannot be confirmed between the check and the hard dele
 - broker unavailable → booking writes still succeed through the outbox;
 - projection lag → search is eventually consistent, booking creation stays authoritative;
 - internal endpoints are blocked at the gateway and require `X-Internal-Token`.
+
+## Projection rebuild
+
+`scripts/rebuild_projection.py` drops `booking_occupancy` and replays the
+paginated authoritative feed from `GET /internal/bookings/occupancy`. It is the
+reconciliation path when events were lost or a projection was corrupted; the
+incremental path stays the `booking.*` consumer. Both paths produce the same
+search result (covered by `tests/test_rebuild_projection.py`).
+
+For local development without a broker, `scripts/dev_app.py` runs an in-process
+relay over the outbox so the demo and UI see projection updates; Compose always
+uses RabbitMQ.

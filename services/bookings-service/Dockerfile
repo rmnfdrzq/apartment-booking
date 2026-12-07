@@ -7,14 +7,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY requirements.txt .
+COPY services/bookings-service/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 RUN mkdir -p /app/data
 
-COPY bookings_service/ ./bookings_service/
-COPY alembic.ini ./alembic.ini
-COPY migrations/ ./migrations/
+COPY services/bookings-service/bookings_service/ ./bookings_service/
+COPY services/bookings-service/alembic.ini ./alembic.ini
+COPY services/bookings-service/migrations/ ./migrations/
+COPY contracts/events/ ./contracts/events/
 
 EXPOSE 8000
 

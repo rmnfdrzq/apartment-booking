@@ -62,15 +62,22 @@ def test_compose_builds_each_service_from_its_own_context() -> None:
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
     services = compose["services"]
 
-    assert services["apartments-service"]["build"]["context"] == "./services/apartments-service"
-    assert services["bookings-service"]["build"]["context"] == "./services/bookings-service"
+    assert services["apartments-service"]["build"] == {
+        "context": ".",
+        "dockerfile": "services/apartments-service/Dockerfile",
+    }
+    assert services["bookings-service"]["build"] == {
+        "context": ".",
+        "dockerfile": "services/bookings-service/Dockerfile",
+    }
 
 
-def test_only_the_gateway_and_jaeger_are_published() -> None:
+def test_only_the_gateway_jaeger_and_rabbitmq_ui_are_published() -> None:
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
     published = {name: svc["ports"] for name, svc in compose["services"].items() if svc.get("ports")}
-    assert set(published) == {"gateway", "jaeger"}
+    assert set(published) == {"gateway", "jaeger", "rabbitmq"}
     assert published["gateway"] == ["8000:80"]
+    assert published["rabbitmq"] == ["15672:15672"]
 
 
 def test_compose_gives_each_service_its_own_database_and_volume() -> None:
@@ -84,7 +91,7 @@ def test_compose_gives_each_service_its_own_database_and_volume() -> None:
     assert "BOOKINGS_DATABASE_URL=sqlite:////app/data/bookings.db" in bookings["environment"]
     assert any("apartments_data:/app/data" in volume for volume in apartments["volumes"])
     assert any("bookings_data:/app/data" in volume for volume in bookings["volumes"])
-    assert set(compose["volumes"]) == {"apartments_data", "bookings_data"}
+    assert set(compose["volumes"]) == {"apartments_data", "bookings_data", "rabbitmq_data"}
     assert "apartment_data" not in compose["volumes"]
 
 
@@ -101,4 +108,17 @@ def test_dockerfiles_run_migrations_before_the_server() -> None:
     for service in ("apartments-service", "bookings-service"):
         dockerfile = (ROOT / "services" / service / "Dockerfile").read_text()
         assert "alembic upgrade head" in dockerfile
-        assert "COPY migrations/" in dockerfile
+        assert f"COPY services/{service}/migrations/" in dockerfile
+        assert "COPY contracts/events/" in dockerfile
+
+
+def test_compose_runs_a_durable_rabbitmq_with_management_ui() -> None:
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+    rabbitmq = compose["services"]["rabbitmq"]
+
+    assert rabbitmq["image"].startswith("rabbitmq:3-management")
+    assert any("rabbitmq_data:/var/lib/rabbitmq" in volume for volume in rabbitmq["volumes"])
+    for service in ("apartments-service", "bookings-service"):
+        environment = compose["services"][service]["environment"]
+        assert any(item.startswith("RABBITMQ_URL=amqp://") for item in environment)
+        assert compose["services"][service]["depends_on"]["rabbitmq"]["condition"] == "service_healthy"

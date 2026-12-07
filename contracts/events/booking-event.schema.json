@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://apartment-booking.local/contracts/events/booking-event.schema.json",
+  "title": "BookingEventPayload",
+  "description": "Payload of booking.created, booking.updated and booking.cancelled.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "booking_id",
+    "apartment_id",
+    "start_date",
+    "end_date",
+    "status",
+    "total_price",
+    "version"
+  ],
+  "properties": {
+    "booking_id": {"type": "string", "minLength": 1},
+    "apartment_id": {"type": "string", "minLength": 1},
+    "start_date": {"type": "string", "format": "date"},
+    "end_date": {"type": "string", "format": "date"},
+    "status": {"type": "string", "enum": ["CONFIRMED", "CANCELLED"]},
+    "total_price": {"type": "number"},
+    "version": {"type": "integer", "minimum": 1}
+  }
+}

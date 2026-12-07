@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://apartment-booking.local/contracts/events/apartment-event.schema.json",
+  "title": "ApartmentEventPayload",
+  "description": "Payload of apartment.deleted.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apartment_id", "status"],
+  "properties": {
+    "apartment_id": {"type": "string", "minLength": 1},
+    "status": {"type": "string", "enum": ["DELETED"]}
+  }
+}
