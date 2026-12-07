@@ -5,22 +5,9 @@ from datetime import date, timedelta
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from bookings_service.models import Apartment, Booking, BookingStatus
+from bookings_service.models import Booking, BookingStatus
 
 HEADERS = {"X-Internal-Token": "test-internal-token"}
-
-
-def add_apartment(db: Session, apartment_id: str = "apt-1") -> Apartment:
-    apartment = Apartment(
-        id=apartment_id,
-        title="Internal Flat",
-        address="Via Interna 1",
-        price_per_night=100.0,
-        max_guests=2,
-    )
-    db.add(apartment)
-    db.commit()
-    return apartment
 
 
 def add_booking(
@@ -49,7 +36,6 @@ def add_booking(
 def test_active_bookings_counts_only_future_confirmed_stays(
     client: TestClient, db_session: Session
 ) -> None:
-    add_apartment(db_session)
     today = date.today()
     add_booking(db_session, "apt-1", today + timedelta(days=1), today + timedelta(days=3))
     add_booking(
@@ -68,7 +54,6 @@ def test_active_bookings_counts_only_future_confirmed_stays(
 
 
 def test_purge_removes_history_and_is_idempotent(client: TestClient, db_session: Session) -> None:
-    add_apartment(db_session)
     today = date.today()
     add_booking(db_session, "apt-1", today - timedelta(days=3), today - timedelta(days=1))
     add_booking(db_session, "apt-1", today, today + timedelta(days=2), status=BookingStatus.CANCELLED)
@@ -83,7 +68,6 @@ def test_purge_removes_history_and_is_idempotent(client: TestClient, db_session:
 
 
 def test_occupancy_feed_returns_projection_fields(client: TestClient, db_session: Session) -> None:
-    add_apartment(db_session)
     booking = add_booking(db_session, "apt-1", date(2027, 1, 1), date(2027, 1, 5))
 
     response = client.get("/internal/bookings/occupancy", headers=HEADERS)

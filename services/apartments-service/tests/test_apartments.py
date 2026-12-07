@@ -5,9 +5,6 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy.orm import Session
-
-from apartments_service.models import Booking, BookingStatus
 
 APARTMENT: dict[str, Any] = {
     "title": "Old Town Studio",
@@ -22,29 +19,6 @@ def create(client: TestClient, **overrides: Any) -> dict[str, Any]:
     response = client.post("/apartments", json={**APARTMENT, **overrides})
     assert response.status_code == 201, response.text
     return response.json()
-
-
-def book(
-    db: Session,
-    apartment_id: str,
-    start: date,
-    end: date,
-    status: BookingStatus = BookingStatus.CONFIRMED,
-) -> Booking:
-    """Persist a booking directly: US1 deletion policy is about the local table."""
-    booking = Booking(
-        apartment_id=apartment_id,
-        guest_name="Ona",
-        guest_email="ona@example.com",
-        start_date=start,
-        end_date=end,
-        total_price=100.0,
-        status=status,
-    )
-    db.add(booking)
-    db.commit()
-    db.refresh(booking)
-    return booking
 
 
 # --- create ------------------------------------------------------------------
@@ -206,10 +180,12 @@ def test_delete_missing_apartment_returns_404(client: TestClient) -> None:
     assert client.delete("/apartments/does-not-exist").status_code == 404
 
 
-def test_delete_apartment_with_upcoming_booking_returns_409(client: TestClient, db_session: Session) -> None:
+def test_delete_apartment_with_upcoming_booking_returns_409(
+    client: TestClient, bookings_client: Any
+) -> None:
     apartment = create(client)
     start = date.today() + timedelta(days=5)
-    book(db_session, apartment["id"], start, start + timedelta(days=3))
+    bookings_client.add_booking(apartment["id"], start, start + timedelta(days=3))
 
     response = client.delete(f"/apartments/{apartment['id']}")
 
@@ -219,24 +195,37 @@ def test_delete_apartment_with_upcoming_booking_returns_409(client: TestClient, 
 
 
 def test_delete_apartment_after_booking_cancelled_returns_204(
-    client: TestClient, db_session: Session
+    client: TestClient, bookings_client: Any
 ) -> None:
     apartment = create(client)
     start = date.today() + timedelta(days=5)
-    book(db_session, apartment["id"], start, start + timedelta(days=3), BookingStatus.CANCELLED)
+    bookings_client.add_booking(apartment["id"], start, start + timedelta(days=3), status="CANCELLED")
 
     assert client.delete(f"/apartments/{apartment['id']}").status_code == 204
     assert client.get(f"/apartments/{apartment['id']}").status_code == 404
 
 
 def test_delete_apartment_with_finished_booking_returns_204(
-    client: TestClient, db_session: Session
+    client: TestClient, bookings_client: Any
 ) -> None:
     apartment = create(client)
     start = date.today() - timedelta(days=10)
-    book(db_session, apartment["id"], start, start + timedelta(days=3))
+    bookings_client.add_booking(apartment["id"], start, start + timedelta(days=3))
 
     assert client.delete(f"/apartments/{apartment['id']}").status_code == 204
+    assert apartment["id"] in bookings_client.purged
+
+
+def test_delete_apartment_fails_closed_when_bookings_service_is_down(
+    client: TestClient, bookings_client: Any
+) -> None:
+    apartment = create(client)
+    bookings_client.unavailable = True
+
+    response = client.delete(f"/apartments/{apartment['id']}")
+
+    assert response.status_code == 503
+    assert client.get(f"/apartments/{apartment['id']}").status_code == 200
 
 
 # --- documentation -----------------------------------------------------------

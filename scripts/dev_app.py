@@ -14,12 +14,27 @@ sys.path.insert(0, str(ROOT / "services" / "bookings-service"))
 
 from apartments_service.app_factory import TAG_APARTMENTS, create_app  # noqa: E402
 from apartments_service.routers import apartments  # noqa: E402
+from apartments_service.routers import internal as apartments_internal  # noqa: E402
 from bookings_service.app_factory import TAG_BOOKINGS  # noqa: E402
+from bookings_service.config import get_settings as get_bookings_settings  # noqa: E402
+from bookings_service.database import Base as BookingsBase  # noqa: E402
+from bookings_service.database import engine as bookings_engine  # noqa: E402
 from bookings_service.routers import bookings  # noqa: E402
+from bookings_service.routers import internal as bookings_internal  # noqa: E402
+
+# One process serves both schemas in local development, so both must be created
+# before the first request. In Compose each service owns its own lifespan.
+get_bookings_settings().ensure_data_dir()
+BookingsBase.metadata.create_all(bind=bookings_engine)
 
 app = create_app(
     service="dev-monolith",
-    routers=[apartments.router, bookings.router],
+    routers=[
+        apartments.router,
+        bookings.router,
+        apartments_internal.router,
+        bookings_internal.router,
+    ],
     tags=[TAG_APARTMENTS, TAG_BOOKINGS],
     title="Apartment Booking API (local development)",
 )

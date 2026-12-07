@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional, Union
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
+from bookings_service.clients import ApartmentsClient, get_apartments_client
 from bookings_service.database import get_db
 from bookings_service.schemas import (
     BookingCreate,
@@ -56,9 +57,10 @@ BOOKING_NOT_FOUND_RESPONSE: Dict[Union[int, str], Dict[str, Any]] = {
 def create_booking(
     payload: BookingCreate,
     db: Session = Depends(get_db),
+    client: ApartmentsClient = Depends(get_apartments_client),
 ) -> BookingResponse:
     """Create a new booking."""
-    return booking_service.create_booking(db, payload)
+    return booking_service.create_booking(db, payload, client)
 
 
 @router.get(
@@ -129,9 +131,10 @@ def update_booking(
     booking_id: str,
     payload: BookingUpdate,
     db: Session = Depends(get_db),
+    client: ApartmentsClient = Depends(get_apartments_client),
 ) -> BookingResponse:
     """Update an existing booking."""
-    return booking_service.update_booking(db, booking_id, payload)
+    return booking_service.update_booking(db, booking_id, payload, client)
 
 
 @router.post(

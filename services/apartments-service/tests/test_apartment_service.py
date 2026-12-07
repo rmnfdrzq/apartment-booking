@@ -1,13 +1,13 @@
 """Unit tests for the apartment service layer (US1)."""
 
 from datetime import date
+from typing import Any
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from apartments_service.models import Apartment, Booking, BookingStatus
+from apartments_service.models import Apartment
 from apartments_service.schemas import ApartmentCreate, ApartmentUpdate
 from apartments_service.services import apartment_service
 
@@ -25,27 +25,6 @@ def make_apartment(db: Session, title: str = "Riverside Loft", price: float = 90
             max_guests=3,
         ),
     )
-
-
-def add_booking(
-    db: Session,
-    apartment: Apartment,
-    start: date,
-    end: date,
-    status: BookingStatus = BookingStatus.CONFIRMED,
-) -> Booking:
-    booking = Booking(
-        apartment_id=apartment.id,
-        guest_name="Guest",
-        guest_email="guest@example.com",
-        start_date=start,
-        end_date=end,
-        total_price=100.0,
-        status=status,
-    )
-    db.add(booking)
-    db.commit()
-    return booking
 
 
 # --- create / read -----------------------------------------------------------
@@ -128,31 +107,22 @@ def test_update_apartment_missing_raises_404(db_session: Session) -> None:
     assert exc_info.value.status_code == 404
 
 
-def test_update_price_does_not_change_existing_booking_totals(db_session: Session) -> None:
-    apt = make_apartment(db_session)
-    booking = add_booking(db_session, apt, date(2026, 11, 1), date(2026, 11, 3))
-
-    apartment_service.update_apartment(db_session, apt.id, ApartmentUpdate(price_per_night=500.0))
-
-    db_session.refresh(booking)
-    assert booking.total_price == 100.0
-
-
 # --- delete ------------------------------------------------------------------
 
 
-def test_delete_apartment_without_bookings(db_session: Session) -> None:
+def test_delete_apartment_without_bookings(db_session: Session, bookings_client: Any) -> None:
     apt = make_apartment(db_session)
     apt_id = apt.id
 
-    apartment_service.delete_apartment(db_session, apt_id, today=TODAY)
+    apartment_service.delete_apartment(db_session, apt_id, bookings_client, today=TODAY)
 
     assert apartment_service.get_apartment_by_id(db_session, apt_id) is None
+    assert apt_id in bookings_client.purged
 
 
-def test_delete_apartment_missing_raises_404(db_session: Session) -> None:
+def test_delete_apartment_missing_raises_404(db_session: Session, bookings_client: Any) -> None:
     with pytest.raises(HTTPException) as exc_info:
-        apartment_service.delete_apartment(db_session, "missing", today=TODAY)
+        apartment_service.delete_apartment(db_session, "missing", bookings_client, today=TODAY)
     assert exc_info.value.status_code == 404
 
 
@@ -164,61 +134,55 @@ def test_delete_apartment_missing_raises_404(db_session: Session) -> None:
         (date(2026, 10, 11), date(2026, 10, 13)),  # checks out tomorrow
     ],
 )
-def test_delete_apartment_with_active_booking_raises_409(db_session: Session, start: date, end: date) -> None:
+def test_delete_apartment_with_active_booking_raises_409(
+    db_session: Session, bookings_client: Any, start: date, end: date
+) -> None:
     apt = make_apartment(db_session)
-    add_booking(db_session, apt, start, end)
+    bookings_client.add_booking(apt.id, start, end)
 
     with pytest.raises(HTTPException) as exc_info:
-        apartment_service.delete_apartment(db_session, apt.id, today=TODAY)
+        apartment_service.delete_apartment(db_session, apt.id, bookings_client, today=TODAY)
 
     assert exc_info.value.status_code == 409
     assert db_session.get(Apartment, apt.id) is not None
-    assert db_session.scalars(select(Booking)).all() != []
+    assert bookings_client.purged == []
 
 
-def test_delete_apartment_removes_cancelled_and_finished_bookings(db_session: Session) -> None:
+def test_delete_apartment_purges_cancelled_and_finished_bookings(
+    db_session: Session, bookings_client: Any
+) -> None:
     apt = make_apartment(db_session)
     other = make_apartment(db_session, title="Other")
-    add_booking(db_session, apt, date(2026, 12, 1), date(2026, 12, 5), status=BookingStatus.CANCELLED)
-    add_booking(db_session, apt, date(2026, 9, 1), date(2026, 9, 5))  # finished
-    add_booking(db_session, apt, date(2026, 10, 8), date(2026, 10, 12))  # checked out today
-    other_booking = add_booking(db_session, other, date(2026, 11, 1), date(2026, 11, 5))
+    bookings_client.add_booking(apt.id, date(2026, 12, 1), date(2026, 12, 5), status="CANCELLED")
+    bookings_client.add_booking(apt.id, date(2026, 9, 1), date(2026, 9, 5))  # finished
+    bookings_client.add_booking(apt.id, date(2026, 10, 8), date(2026, 10, 12))  # checked out today
+    bookings_client.add_booking(other.id, date(2026, 11, 1), date(2026, 11, 5))
     apt_id = apt.id
 
-    apartment_service.delete_apartment(db_session, apt_id, today=TODAY)
+    apartment_service.delete_apartment(db_session, apt_id, bookings_client, today=TODAY)
 
     assert db_session.get(Apartment, apt_id) is None
-    remaining = db_session.scalars(select(Booking)).all()
-    assert [b.id for b in remaining] == [other_booking.id]
+    assert [row["apartment_id"] for row in bookings_client.rows] == [other.id]
 
 
-def test_delete_apartment_defaults_to_current_date(db_session: Session) -> None:
+def test_delete_apartment_defaults_to_current_date(db_session: Session, bookings_client: Any) -> None:
     apt = make_apartment(db_session)
-    add_booking(db_session, apt, date(2000, 1, 1), date(2000, 1, 3))  # long finished
+    bookings_client.add_booking(apt.id, date(2000, 1, 1), date(2000, 1, 3))  # long finished
     apt_id = apt.id
 
-    apartment_service.delete_apartment(db_session, apt_id)
+    apartment_service.delete_apartment(db_session, apt_id, bookings_client)
 
     assert db_session.get(Apartment, apt_id) is None
 
 
-def test_delete_apartment_concurrent_active_booking_rolls_back(
-    db_session: Session, monkeypatch: pytest.MonkeyPatch
+def test_delete_apartment_fails_closed_when_bookings_service_is_down(
+    db_session: Session, bookings_client: Any
 ) -> None:
-    """If an active booking appears after the check, the FK RESTRICT guard must win."""
     apt = make_apartment(db_session)
-    active = add_booking(db_session, apt, date(2026, 11, 1), date(2026, 11, 5))
-    cancelled = add_booking(db_session, apt, date(2026, 12, 1), date(2026, 12, 5), status=BookingStatus.CANCELLED)
-    # Simulate the race: the active-booking check sees nothing.
-    monkeypatch.setattr(db_session, "scalar", lambda *_args, **_kwargs: 0)
+    bookings_client.unavailable = True
 
     with pytest.raises(HTTPException) as exc_info:
-        apartment_service.delete_apartment(db_session, apt.id, today=TODAY)
+        apartment_service.delete_apartment(db_session, apt.id, bookings_client, today=TODAY)
 
-    assert exc_info.value.status_code == 409
-    monkeypatch.undo()
-    db_session.expire_all()
+    assert exc_info.value.status_code == 503
     assert db_session.get(Apartment, apt.id) is not None
-    remaining = {b.id for b in db_session.scalars(select(Booking)).all()}
-    assert remaining == {active.id, cancelled.id}
-

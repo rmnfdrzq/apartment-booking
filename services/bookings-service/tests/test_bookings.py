@@ -1,35 +1,28 @@
 """Integration tests for Booking lifecycle and operations (US2)."""
 
+import uuid
 from datetime import date
-import pytest
+from typing import Any
+
 from fastapi.testclient import TestClient
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from bookings_service.models import Apartment, Booking, BookingStatus
+from bookings_service.models import Booking, BookingStatus
 
 
-def create_sample_apartment(db: Session, title: str = "Central Loft", price: float = 100.0) -> Apartment:
-    """Helper to persist a test apartment."""
-    apt = Apartment(
-        title=title,
-        description="Cozy space",
-        address="Piazza Walther 1",
-        price_per_night=price,
-        max_guests=2,
-    )
-    db.add(apt)
-    db.commit()
-    db.refresh(apt)
-    return apt
+def register_apartment(
+    apartments_client: Any, price: float = 100.0, apartment_id: str | None = None
+) -> str:
+    """Register an authoritative apartment quote in the fake dependencies."""
+    return apartments_client.add(apartment_id or str(uuid.uuid4()), price=price)
 
 
-def test_create_booking_success(client: TestClient, db_session: Session) -> None:
+def test_create_booking_success(client: TestClient, apartments_client: Any) -> None:
     """Verify that creating a booking succeeds with 201 and computes correct total price."""
-    apt = create_sample_apartment(db_session, price=120.0)
+    apartment_id = register_apartment(apartments_client, price=120.0)
 
     payload = {
-        "apartment_id": apt.id,
+        "apartment_id": apartment_id,
         "guest_name": "Elena Rossi",
         "guest_email": "elena@example.com",
         "start_date": "2026-11-01",
@@ -38,18 +31,18 @@ def test_create_booking_success(client: TestClient, db_session: Session) -> None
     response = client.post("/bookings", json=payload)
     assert response.status_code == 201
     data = response.json()
-    assert data["apartment_id"] == apt.id
+    assert data["apartment_id"] == apartment_id
     assert data["guest_name"] == "Elena Rossi"
     assert data["total_price"] == 480.0  # 4 * 120
     assert data["status"] == "CONFIRMED"
     assert "id" in data
 
 
-def test_create_booking_invalid_email(client: TestClient, db_session: Session) -> None:
+def test_create_booking_invalid_email(client: TestClient, apartments_client: Any) -> None:
     """Verify that booking creation rejects invalid email addresses."""
-    apt = create_sample_apartment(db_session)
+    apartment_id = register_apartment(apartments_client)
     payload = {
-        "apartment_id": apt.id,
+        "apartment_id": apartment_id,
         "guest_name": "Elena Rossi",
         "guest_email": "not-an-email",
         "start_date": "2026-11-01",
@@ -59,11 +52,11 @@ def test_create_booking_invalid_email(client: TestClient, db_session: Session) -
     assert response.status_code == 422
 
 
-def test_create_booking_whitespace_name(client: TestClient, db_session: Session) -> None:
+def test_create_booking_whitespace_name(client: TestClient, apartments_client: Any) -> None:
     """Verify that whitespace-only guest names are rejected."""
-    apt = create_sample_apartment(db_session)
+    apartment_id = register_apartment(apartments_client)
     payload = {
-        "apartment_id": apt.id,
+        "apartment_id": apartment_id,
         "guest_name": "   ",
         "guest_email": "elena@example.com",
         "start_date": "2026-11-01",
@@ -87,11 +80,30 @@ def test_create_booking_nonexistent_apartment(client: TestClient) -> None:
     assert "not found" in response.json()["detail"].lower()
 
 
-def test_create_booking_invalid_dates(client: TestClient, db_session: Session) -> None:
-    """Verify that booking with start_date >= end_date returns 422."""
-    apt = create_sample_apartment(db_session)
+def test_create_booking_fails_closed_when_apartments_service_is_down(
+    client: TestClient, apartments_client: Any
+) -> None:
+    """No booking may be written when the authoritative catalog cannot be consulted."""
+    apartments_client.unavailable = True
     payload = {
-        "apartment_id": apt.id,
+        "apartment_id": "any-id",
+        "guest_name": "Elena",
+        "guest_email": "elena@example.com",
+        "start_date": "2026-11-01",
+        "end_date": "2026-11-05",
+    }
+
+    response = client.post("/bookings", json=payload)
+
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "5"
+
+
+def test_create_booking_invalid_dates(client: TestClient, apartments_client: Any) -> None:
+    """Verify that booking with start_date >= end_date returns 422."""
+    apartment_id = register_apartment(apartments_client)
+    payload = {
+        "apartment_id": apartment_id,
         "guest_name": "Elena",
         "guest_email": "elena@example.com",
         "start_date": "2026-11-05",
@@ -101,13 +113,13 @@ def test_create_booking_invalid_dates(client: TestClient, db_session: Session) -
     assert response.status_code == 422
 
 
-def test_get_booking_by_id(client: TestClient, db_session: Session) -> None:
+def test_get_booking_by_id(client: TestClient, apartments_client: Any) -> None:
     """Verify fetching a booking by ID."""
-    apt = create_sample_apartment(db_session)
+    apartment_id = register_apartment(apartments_client)
     create_resp = client.post(
         "/bookings",
         json={
-            "apartment_id": apt.id,
+            "apartment_id": apartment_id,
             "guest_name": "Marco",
             "guest_email": "marco@example.com",
             "start_date": "2026-12-01",
@@ -124,16 +136,16 @@ def test_get_booking_by_id(client: TestClient, db_session: Session) -> None:
     assert client.get("/bookings/unknown-id").status_code == 404
 
 
-def test_list_bookings_and_pagination(client: TestClient, db_session: Session) -> None:
+def test_list_bookings_and_pagination(client: TestClient, apartments_client: Any) -> None:
     """Verify listing bookings with pagination and apartment filtering."""
-    apt1 = create_sample_apartment(db_session, title="Apt 1")
-    apt2 = create_sample_apartment(db_session, title="Apt 2")
+    apt1 = register_apartment(apartments_client)
+    register_apartment(apartments_client)
 
     for i in range(5):
         client.post(
             "/bookings",
             json={
-                "apartment_id": apt1.id,
+                "apartment_id": apt1,
                 "guest_name": f"Guest {i}",
                 "guest_email": f"g{i}@example.com",
                 "start_date": f"2026-11-0{i+1}",
@@ -152,17 +164,17 @@ def test_list_bookings_and_pagination(client: TestClient, db_session: Session) -
     assert resp_page1.json() != resp_page2.json()
 
     # Filter by apartment
-    filtered_resp = client.get(f"/bookings?apartment_id={apt1.id}")
+    filtered_resp = client.get(f"/bookings?apartment_id={apt1}")
     assert len(filtered_resp.json()) == 5
 
 
-def test_update_booking_dates_and_recalculate_price(client: TestClient, db_session: Session) -> None:
+def test_update_booking_dates_and_recalculate_price(client: TestClient, apartments_client: Any) -> None:
     """Verify updating dates recalculates price properly."""
-    apt = create_sample_apartment(db_session, price=100.0)
+    apartment_id = register_apartment(apartments_client, price=100.0)
     create_resp = client.post(
         "/bookings",
         json={
-            "apartment_id": apt.id,
+            "apartment_id": apartment_id,
             "guest_name": "Elena",
             "guest_email": "elena@example.com",
             "start_date": "2026-11-01",
@@ -182,15 +194,15 @@ def test_update_booking_dates_and_recalculate_price(client: TestClient, db_sessi
     assert update_resp.json()["end_date"] == "2026-11-05"
 
 
-def test_update_booking_transfer_apartment(client: TestClient, db_session: Session) -> None:
+def test_update_booking_transfer_apartment(client: TestClient, apartments_client: Any) -> None:
     """Verify moving a booking to another apartment updates apartment_id and recalculates total_price."""
-    apt1 = create_sample_apartment(db_session, title="Economy", price=50.0)
-    apt2 = create_sample_apartment(db_session, title="Luxury", price=200.0)
+    apt1 = register_apartment(apartments_client, price=50.0)
+    apt2 = register_apartment(apartments_client, price=200.0)
 
     create_resp = client.post(
         "/bookings",
         json={
-            "apartment_id": apt1.id,
+            "apartment_id": apt1,
             "guest_name": "Elena",
             "guest_email": "elena@example.com",
             "start_date": "2026-11-01",
@@ -203,20 +215,20 @@ def test_update_booking_transfer_apartment(client: TestClient, db_session: Sessi
     # Transfer to apt2
     update_resp = client.put(
         f"/bookings/{booking_id}",
-        json={"apartment_id": apt2.id},
+        json={"apartment_id": apt2},
     )
     assert update_resp.status_code == 200
-    assert update_resp.json()["apartment_id"] == apt2.id
+    assert update_resp.json()["apartment_id"] == apt2
     assert update_resp.json()["total_price"] == 600.0  # 3 * 200
 
 
-def test_update_booking_guest_info_only(client: TestClient, db_session: Session) -> None:
+def test_update_booking_guest_info_only(client: TestClient, apartments_client: Any) -> None:
     """Verify updating guest name and email without altering dates."""
-    apt = create_sample_apartment(db_session)
+    apartment_id = register_apartment(apartments_client)
     create_resp = client.post(
         "/bookings",
         json={
-            "apartment_id": apt.id,
+            "apartment_id": apartment_id,
             "guest_name": "Elena",
             "guest_email": "elena@example.com",
             "start_date": "2026-11-01",
@@ -235,13 +247,13 @@ def test_update_booking_guest_info_only(client: TestClient, db_session: Session)
     assert update_resp.json()["total_price"] == create_resp.json()["total_price"]
 
 
-def test_update_booking_errors(client: TestClient, db_session: Session) -> None:
+def test_update_booking_errors(client: TestClient, apartments_client: Any) -> None:
     """Verify error handling on booking update: 404, 400 on invalid dates."""
-    apt = create_sample_apartment(db_session)
+    apartment_id = register_apartment(apartments_client)
     create_resp = client.post(
         "/bookings",
         json={
-            "apartment_id": apt.id,
+            "apartment_id": apartment_id,
             "guest_name": "Elena",
             "guest_email": "elena@example.com",
             "start_date": "2026-11-01",
@@ -262,13 +274,13 @@ def test_update_booking_errors(client: TestClient, db_session: Session) -> None:
     assert resp.status_code == 400
 
 
-def test_cannot_update_cancelled_booking(client: TestClient, db_session: Session) -> None:
+def test_cannot_update_cancelled_booking(client: TestClient, apartments_client: Any) -> None:
     """Verify that updating a cancelled booking is rejected with 400 Bad Request."""
-    apt = create_sample_apartment(db_session)
+    apartment_id = register_apartment(apartments_client)
     create_resp = client.post(
         "/bookings",
         json={
-            "apartment_id": apt.id,
+            "apartment_id": apartment_id,
             "guest_name": "Elena",
             "guest_email": "elena@example.com",
             "start_date": "2026-11-01",
@@ -286,13 +298,13 @@ def test_cannot_update_cancelled_booking(client: TestClient, db_session: Session
     assert "cannot modify a cancelled booking" in update_resp.json()["detail"].lower()
 
 
-def test_cancel_booking(client: TestClient, db_session: Session) -> None:
+def test_cancel_booking(client: TestClient, apartments_client: Any) -> None:
     """Verify cancelling a booking marks status as CANCELLED and is idempotent."""
-    apt = create_sample_apartment(db_session)
+    apartment_id = register_apartment(apartments_client)
     create_resp = client.post(
         "/bookings",
         json={
-            "apartment_id": apt.id,
+            "apartment_id": apartment_id,
             "guest_name": "Elena",
             "guest_email": "elena@example.com",
             "start_date": "2026-11-01",
@@ -313,11 +325,10 @@ def test_cancel_booking(client: TestClient, db_session: Session) -> None:
     assert client.post("/bookings/unknown-id/cancel").status_code == 404
 
 
-def test_foreign_key_restricts_apartment_deletion_with_active_bookings(db_session: Session) -> None:
-    """Verify that deleting an apartment with active bookings is restricted by foreign key."""
-    apt = create_sample_apartment(db_session)
+def test_bookings_outlive_the_apartment_row(db_session: Session) -> None:
+    """The service stores an opaque id, so it never depends on a local apartments table."""
     booking = Booking(
-        apartment_id=apt.id,
+        apartment_id="opaque-remote-id",
         guest_name="Elena",
         guest_email="elena@example.com",
         start_date=date(2026, 11, 1),
@@ -328,8 +339,4 @@ def test_foreign_key_restricts_apartment_deletion_with_active_bookings(db_sessio
     db_session.add(booking)
     db_session.commit()
 
-    # Attempting to delete the apartment directly should raise IntegrityError due to RESTRICT
-    db_session.delete(apt)
-    with pytest.raises(IntegrityError):
-        db_session.commit()
-    db_session.rollback()
+    assert db_session.get(Booking, booking.id) is not None

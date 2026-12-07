@@ -1,16 +1,16 @@
 """SQLAlchemy models owned by bookings-service.
 
-``Apartment`` is retained only until Stage 3 replaces the shared-database read
-with the internal quote endpoint.
+The service stores only opaque apartment identifiers; apartment data lives
+exclusively in apartments-service.
 """
 
 import enum
 import uuid
 from datetime import date, datetime
-from typing import List, Optional
+from typing import Optional
 
-from sqlalchemy import Date, DateTime, Enum, Float, ForeignKey, Index, Integer, String, Text, func
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy import Date, DateTime, Enum, Float, Index, Integer, String, Text, func
+from sqlalchemy.orm import Mapped, mapped_column
 
 from bookings_service.database import Base
 
@@ -22,28 +22,6 @@ class BookingStatus(str, enum.Enum):
     CANCELLED = "CANCELLED"
 
 
-class Apartment(Base):
-    """Temporary mirror of the apartments table while both services share one file."""
-
-    __tablename__ = "apartments"
-    __table_args__ = (Index("ix_apartments_created_at_id", "created_at", "id"),)
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    title: Mapped[str] = mapped_column(String(255), nullable=False)
-    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    address: Mapped[str] = mapped_column(String(255), nullable=False)
-    price_per_night: Mapped[float] = mapped_column(Float, nullable=False)
-    max_guests: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
-    status: Mapped[str] = mapped_column(String(20), nullable=False, default="ACTIVE")
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-
-    bookings: Mapped[List["Booking"]] = relationship(
-        "Booking", back_populates="apartment", passive_deletes="all"
-    )
-
-
 class Booking(Base):
     """Guest stay reservation for an apartment."""
 
@@ -53,9 +31,7 @@ class Booking(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    apartment_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("apartments.id", ondelete="RESTRICT"), nullable=False, index=True
-    )
+    apartment_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     guest_name: Mapped[str] = mapped_column(String(255), nullable=False)
     guest_email: Mapped[str] = mapped_column(String(255), nullable=False)
     start_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
@@ -71,8 +47,6 @@ class Booking(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
-
-    apartment: Mapped["Apartment"] = relationship("Apartment", back_populates="bookings")
 
 
 class OutboxEvent(Base):

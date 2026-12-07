@@ -1,16 +1,22 @@
-"""Business logic for the apartment catalog (US1) and availability search (US3)."""
+"""Business logic for the apartment catalog (US1) and availability search (US3).
+
+Bookings are never read from this service's database. Availability and the
+delete guard are answered by bookings-service through its private HTTP API.
+"""
 
 from datetime import date
-from typing import List, Optional
+from typing import Iterable, List, Optional
 
 from fastapi import HTTPException, status
-from sqlalchemy import delete, exists, func, or_, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from apartments_service.models import Apartment, Booking, BookingStatus
+from apartments_service.clients import BookingsClient, UpstreamUnavailable
+from apartments_service.models import Apartment
 from apartments_service.schemas import ApartmentCreate, ApartmentUpdate
-from apartments_service.services.booking_service import active_overlap_condition
+
+FEED_PAGE_SIZE = 500
 
 
 def _not_found(apartment_id: str) -> HTTPException:
@@ -28,6 +34,14 @@ def _active_bookings_conflict(apartment_id: str, count: Optional[int] = None) ->
             f"Apartment with ID '{apartment_id}' has {amount}. "
             "Cancel or wait for these stays to finish before deleting the apartment."
         ),
+    )
+
+
+def _dependency_unavailable() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="The booking service is temporarily unavailable; please retry.",
+        headers={"Retry-After": "5"},
     )
 
 
@@ -56,17 +70,40 @@ def get_apartments(db: Session, limit: int = 100, offset: int = 0) -> List[Apart
     return list(db.scalars(statement).all())
 
 
+def _overlapping_apartment_ids(
+    client: BookingsClient, start_date: date, end_date: date
+) -> set[str]:
+    """Collect apartment IDs whose confirmed stays overlap [start_date, end_date)."""
+    overlapping: set[str] = set()
+    offset = 0
+    while True:
+        page: Iterable[dict] = client.occupancy_feed(limit=FEED_PAGE_SIZE, offset=offset)
+        rows = list(page)
+        for row in rows:
+            if row["status"] != "CONFIRMED":
+                continue
+            row_start = date.fromisoformat(str(row["start_date"]))
+            row_end = date.fromisoformat(str(row["end_date"]))
+            if row_start < end_date and row_end > start_date:
+                overlapping.add(row["apartment_id"])
+        if len(rows) < FEED_PAGE_SIZE:
+            break
+        offset += FEED_PAGE_SIZE
+    return overlapping
+
+
 def search_available_apartments(
     db: Session,
     start_date: date,
     end_date: date,
+    client: BookingsClient,
     limit: int = 100,
     offset: int = 0,
 ) -> List[Apartment]:
-    """Return apartments with no confirmed booking overlapping the stay [start_date, end_date).
+    """Return apartments with no confirmed booking overlapping [start_date, end_date).
 
-    Uses the same overlap rule as booking creation, so every apartment returned here
-    can be booked for these dates (unless someone else books it first).
+    The overlap set comes from bookings-service, so availability search and
+    booking creation share one authoritative rule.
     """
     if start_date >= end_date:
         raise HTTPException(
@@ -74,11 +111,15 @@ def search_available_apartments(
             detail="Check-in date (start_date) must be strictly before check-out date (end_date).",
         )
 
-    has_overlapping_booking = exists().where(
-        Booking.apartment_id == Apartment.id,
-        active_overlap_condition(start_date, end_date),
-    )
-    statement = select(Apartment).where(~has_overlapping_booking).order_by(*CATALOG_ORDER).offset(offset).limit(limit)
+    try:
+        unavailable = _overlapping_apartment_ids(client, start_date, end_date)
+    except UpstreamUnavailable as exc:
+        raise _dependency_unavailable() from exc
+
+    statement = select(Apartment)
+    if unavailable:
+        statement = statement.where(Apartment.id.notin_(unavailable))
+    statement = statement.order_by(*CATALOG_ORDER).offset(offset).limit(limit)
     return list(db.scalars(statement).all())
 
 
@@ -107,43 +148,36 @@ def update_apartment(db: Session, apartment_id: str, data: ApartmentUpdate) -> A
     return apartment
 
 
-def delete_apartment(db: Session, apartment_id: str, today: Optional[date] = None) -> None:
+def delete_apartment(
+    db: Session,
+    apartment_id: str,
+    client: BookingsClient,
+    today: Optional[date] = None,
+) -> None:
     """Delete an apartment unless guests still have an active stay in it.
 
-    A booking is active when it is CONFIRMED and its check-out date is after today.
-    Historical bookings (cancelled or already finished) are removed in the same
-    transaction, because the foreign key is ON DELETE RESTRICT.
-
-    Only historical rows are deleted explicitly: if an active booking is created
-    concurrently, the RESTRICT constraint makes the commit fail and the whole
-    transaction is rolled back instead of deleting a live reservation.
+    The guard and the purge are owned by bookings-service. Purging first removes
+    cancelled/finished bookings; if an active booking appears concurrently the
+    delete either fails loudly (shared-FK stage) or is compensated by a
+    ``apartment.deleted`` event that lets bookings-service clean up.
     """
     apartment = _get_or_404(db, apartment_id)
-    current_day = today or date.today()
+    current_day = (today or date.today()).isoformat()
 
-    active_bookings = db.scalar(
-        select(func.count())
-        .select_from(Booking)
-        .where(
-            Booking.apartment_id == apartment_id,
-            Booking.status == BookingStatus.CONFIRMED,
-            Booking.end_date > current_day,
-        )
-    )
-    if active_bookings:
-        raise _active_bookings_conflict(apartment_id, active_bookings)
+    try:
+        active = client.active_bookings(apartment_id, as_of=current_day)
+    except UpstreamUnavailable as exc:
+        raise _dependency_unavailable() from exc
 
-    db.execute(
-        delete(Booking).where(
-            Booking.apartment_id == apartment_id,
-            or_(
-                Booking.status == BookingStatus.CANCELLED,
-                Booking.end_date <= current_day,
-            ),
-        )
-    )
+    if active:
+        raise _active_bookings_conflict(apartment_id, active)
+
+    try:
+        client.purge_bookings(apartment_id, as_of=current_day)
+    except UpstreamUnavailable as exc:
+        raise _dependency_unavailable() from exc
+
     db.delete(apartment)
-
     try:
         db.commit()
     except IntegrityError:

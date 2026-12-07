@@ -1,11 +1,12 @@
 """Unit tests for models and Pydantic schemas."""
 
 from datetime import date
+
 import pytest
 from pydantic import ValidationError
 
-from bookings_service.models import Apartment, Booking, BookingStatus
-from bookings_service.schemas import ApartmentCreate, BookingCreate, BookingUpdate
+from bookings_service.models import Booking, BookingStatus
+from bookings_service.schemas import BookingCreate
 
 
 def test_booking_create_schema_valid() -> None:
@@ -43,31 +44,10 @@ def test_booking_create_schema_invalid_dates() -> None:
         )
 
 
-def test_apartment_create_schema_price_validation() -> None:
-    """Verify that ApartmentCreate rejects non-positive prices."""
-    with pytest.raises(ValidationError):
-        ApartmentCreate(
-            title="Cozy Flat",
-            address="Center",
-            price_per_night=0.0,
-            max_guests=2,
-        )
-
-
 def test_models_instantiation(db_session) -> None:
-    """Verify ORM models can be persisted and related."""
-    apt = Apartment(
-        title="Alpine Retreat",
-        address="Via Roma 1",
-        price_per_night=100.0,
-        max_guests=4,
-    )
-    db_session.add(apt)
-    db_session.commit()
-    db_session.refresh(apt)
-
+    """Verify the booking model persists an opaque apartment identifier."""
     booking = Booking(
-        apartment_id=apt.id,
+        apartment_id="remote-apt-1",
         guest_name="Marco",
         guest_email="marco@example.com",
         start_date=date(2026, 12, 1),
@@ -79,6 +59,6 @@ def test_models_instantiation(db_session) -> None:
     db_session.commit()
     db_session.refresh(booking)
 
-    assert booking.apartment_id == apt.id
+    assert booking.apartment_id == "remote-apt-1"
     assert booking.status == BookingStatus.CONFIRMED
-    assert len(apt.bookings) == 1
+    assert booking.version == 1

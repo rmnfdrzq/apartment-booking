@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Union
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 
+from apartments_service.clients import BookingsClient, get_bookings_client
 from apartments_service.database import get_db
 from apartments_service.models import Apartment
 from apartments_service.schemas import (
@@ -101,9 +102,12 @@ def search_apartments(
     limit: int = Query(100, ge=1, le=500, description="Maximum number of apartments to return"),
     offset: int = Query(0, ge=0, description="Number of apartments to skip"),
     db: Session = Depends(get_db),
+    client: BookingsClient = Depends(get_bookings_client),
 ) -> List[Apartment]:
     """Search apartments available for the whole date range."""
-    return apartment_service.search_available_apartments(db, start_date, end_date, limit=limit, offset=offset)
+    return apartment_service.search_available_apartments(
+        db, start_date, end_date, client, limit=limit, offset=offset
+    )
 
 
 @router.get(
@@ -172,7 +176,8 @@ def update_apartment(
 def delete_apartment(
     apartment_id: str,
     db: Session = Depends(get_db),
+    client: BookingsClient = Depends(get_bookings_client),
 ) -> Response:
     """Delete an apartment."""
-    apartment_service.delete_apartment(db, apartment_id)
+    apartment_service.delete_apartment(db, apartment_id, client)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
