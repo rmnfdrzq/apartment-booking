@@ -255,6 +255,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /health:
+    get:
+      tags:
+      - System
+      summary: Health check
+      description: Check whether the API service is alive and healthy.
+      operationId: health_check_health_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  type: string
+                type: object
+                title: Response Health Check Health Get
   /bookings:
     post:
       tags:
@@ -474,23 +491,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
-  /health:
-    get:
-      tags:
-      - System
-      summary: Health check
-      description: Check whether the API service is alive and healthy.
-      operationId: health_check_health_get
-      responses:
-        '200':
-          description: Successful Response
-          content:
-            application/json:
-              schema:
-                additionalProperties:
-                  type: string
-                type: object
-                title: Response Health Check Health Get
 components:
   schemas:
     ApartmentCreate:
@@ -629,6 +629,100 @@ components:
       example:
         price_per_night: 125.0
         title: Sunny Alpine Studio (Renovated)
+    ErrorResponse:
+      properties:
+        detail:
+          type: string
+          title: Detail
+          description: Human-readable error explanation
+      type: object
+      required:
+      - detail
+      title: ErrorResponse
+      description: Standard error response payload.
+      example:
+        detail: 'Apartment is not available for the requested date range: 2026-12-01
+          to 2026-12-05. Collides with an existing booking.'
+    HTTPValidationError:
+      properties:
+        detail:
+          items:
+            $ref: '#/components/schemas/ValidationError'
+          type: array
+          title: Detail
+      type: object
+      title: HTTPValidationError
+    ValidationError:
+      properties:
+        loc:
+          items:
+            anyOf:
+            - type: string
+            - type: integer
+          type: array
+          title: Location
+        msg:
+          type: string
+          title: Message
+        type:
+          type: string
+          title: Error Type
+        input:
+          title: Input
+        ctx:
+          type: object
+          title: Context
+      type: object
+      required:
+      - loc
+      - msg
+      - type
+      title: ValidationError
+    ValidationErrorItem:
+      properties:
+        loc:
+          items:
+            anyOf:
+            - type: string
+            - type: integer
+          type: array
+          title: Loc
+          description: Path to the invalid field
+        msg:
+          type: string
+          title: Msg
+          description: Validation failure explanation
+        type:
+          type: string
+          title: Type
+          description: Error classification identifier
+      type: object
+      required:
+      - loc
+      - msg
+      - type
+      title: ValidationErrorItem
+      description: Validation error item detail.
+    ValidationErrorResponse:
+      properties:
+        detail:
+          items:
+            $ref: '#/components/schemas/ValidationErrorItem'
+          type: array
+          title: Detail
+          description: List of field-level validation errors
+      type: object
+      required:
+      - detail
+      title: ValidationErrorResponse
+      description: FastAPI request validation error response payload (HTTP 422).
+      example:
+        detail:
+        - loc:
+          - body
+          - price_per_night
+          msg: Input should be greater than 0
+          type: greater_than
     BookingCreate:
       properties:
         guest_name:
@@ -773,106 +867,12 @@ components:
       example:
         end_date: '2026-12-06'
         guest_email: elena.updated@example.com
-    ErrorResponse:
-      properties:
-        detail:
-          type: string
-          title: Detail
-          description: Human-readable error explanation
-      type: object
-      required:
-      - detail
-      title: ErrorResponse
-      description: Standard error response payload.
-      example:
-        detail: 'Apartment is not available for the requested date range: 2026-12-01
-          to 2026-12-05. Collides with an existing booking.'
-    HTTPValidationError:
-      properties:
-        detail:
-          items:
-            $ref: '#/components/schemas/ValidationError'
-          type: array
-          title: Detail
-      type: object
-      title: HTTPValidationError
-    ValidationError:
-      properties:
-        loc:
-          items:
-            anyOf:
-            - type: string
-            - type: integer
-          type: array
-          title: Location
-        msg:
-          type: string
-          title: Message
-        type:
-          type: string
-          title: Error Type
-        input:
-          title: Input
-        ctx:
-          type: object
-          title: Context
-      type: object
-      required:
-      - loc
-      - msg
-      - type
-      title: ValidationError
-    ValidationErrorItem:
-      properties:
-        loc:
-          items:
-            anyOf:
-            - type: string
-            - type: integer
-          type: array
-          title: Loc
-          description: Path to the invalid field
-        msg:
-          type: string
-          title: Msg
-          description: Validation failure explanation
-        type:
-          type: string
-          title: Type
-          description: Error classification identifier
-      type: object
-      required:
-      - loc
-      - msg
-      - type
-      title: ValidationErrorItem
-      description: Validation error item detail.
-    ValidationErrorResponse:
-      properties:
-        detail:
-          items:
-            $ref: '#/components/schemas/ValidationErrorItem'
-          type: array
-          title: Detail
-          description: List of field-level validation errors
-      type: object
-      required:
-      - detail
-      title: ValidationErrorResponse
-      description: FastAPI request validation error response payload (HTTP 422).
-      example:
-        detail:
-        - loc:
-          - body
-          - price_per_night
-          msg: Input should be greater than 0
-          type: greater_than
 tags:
 - name: Apartments
   description: Apartment listing catalog (US1) and date-range availability search
     (US3).
+- name: System
+  description: System health and operational monitoring.
 - name: Bookings
   description: Guest stay reservations (US2) and overlap conflict prevention engine
     (US4).
-- name: System
-  description: System health and operational monitoring.

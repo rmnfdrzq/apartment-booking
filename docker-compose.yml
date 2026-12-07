@@ -1,45 +1,61 @@
-# Apartment Booking: gateway + frontend + two backend services sharing one database.
+# Apartment Booking: gateway + frontend + two independently built backend services.
 #
 #   browser ──> gateway (nginx, http://localhost:8000)
-#                 ├── /apartments...  ──> apartments-service ─┐
-#                 ├── /bookings...    ──> bookings-service  ──┼──> SQLite on volume apartment_data
-#                 └── everything else ──> frontend (nginx)    │
+#                 ├── /apartments...  ──> apartments-service
+#                 ├── /bookings...    ──> bookings-service
+#                 └── everything else ──> frontend (nginx)
 #
-# Only the gateway is published on the host; the other containers are internal.
-
-x-backend: &backend
-  build:
-    context: .
-    dockerfile: Dockerfile
-  image: apartment-booking-backend
-  restart: unless-stopped
-  environment:
-    - DATABASE_URL=sqlite:////app/data/apartments.db
-    - OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318 # spans go to the jaeger container
-    - OTEL_TRACES_SAMPLE_RATIO=1.0
-  volumes:
-    - apartment_data:/app/data # the same database file for both services
-    - ./app:/app/app # live code updates during development (uvicorn --reload)
-  healthcheck:
-    test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
-    interval: 10s
-    timeout: 3s
-    retries: 3
-    start_period: 5s
+# Stage 1 of checkpoint 6 still shares one SQLite volume; Stage 4 splits it into
+# apartments_data and bookings_data.
+#
+# Only the gateway (and the local Jaeger UI) is published on the host.
 
 services:
   apartments-service:
-    <<: *backend
+    build:
+      context: ./services/apartments-service
+      dockerfile: Dockerfile
+    image: apartment-booking-apartments-service
     container_name: apartment-booking-apartments
-    command: ["uvicorn", "app.microservices.apartments:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    restart: unless-stopped
+    environment:
+      - DATABASE_URL=sqlite:////app/data/apartments.db
+      - BOOKINGS_SERVICE_URL=http://bookings-service:8000
+      - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-dev-internal-token}
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318
+      - OTEL_TRACES_SAMPLE_RATIO=1.0
+    volumes:
+      - apartment_data:/app/data
+      - ./services/apartments-service/apartments_service:/app/apartments_service
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
 
   bookings-service:
-    <<: *backend
+    build:
+      context: ./services/bookings-service
+      dockerfile: Dockerfile
+    image: apartment-booking-bookings-service
     container_name: apartment-booking-bookings
-    command: ["uvicorn", "app.microservices.bookings:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
-    depends_on:
-      apartments-service:
-        condition: service_healthy # database schema is created once, by apartments-service
+    restart: unless-stopped
+    environment:
+      - DATABASE_URL=sqlite:////app/data/apartments.db
+      - APARTMENTS_SERVICE_URL=http://apartments-service:8000
+      - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-dev-internal-token}
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318
+      - OTEL_TRACES_SAMPLE_RATIO=1.0
+    volumes:
+      - apartment_data:/app/data
+      - ./services/bookings-service/bookings_service:/app/bookings_service
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
 
   frontend:
     build:

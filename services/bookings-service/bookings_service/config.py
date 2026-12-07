@@ -1,0 +1,45 @@
+"""Runtime configuration for bookings-service."""
+
+import os
+from functools import lru_cache
+from pathlib import Path
+
+
+class Settings:
+    """Service settings; everything is environment-driven for Docker Compose."""
+
+    def __init__(self) -> None:
+        self.base_dir: Path = Path(__file__).resolve().parent.parent
+        self.data_dir: Path = self.base_dir / "data"
+
+        default_db_path = (self.data_dir / "bookings.db").as_posix()
+        self.database_url: str = os.getenv("DATABASE_URL", f"sqlite:///{default_db_path}")
+
+        self.service_name = "bookings-service"
+        self.app_title: str = "Apartment Booking API - Bookings Service"
+        self.app_description: str = "Guest reservations, overlap prevention, and booking lifecycle."
+        self.app_version: str = "1.0.0"
+
+        # Service-to-service communication
+        self.apartments_service_url: str = os.getenv(
+            "APARTMENTS_SERVICE_URL", "http://apartments-service:8000"
+        ).rstrip("/")
+        self.internal_api_token: str = os.getenv("INTERNAL_API_TOKEN", "")
+        self.internal_timeout_seconds: float = float(os.getenv("INTERNAL_TIMEOUT_SECONDS", "5.0"))
+
+        # RabbitMQ / outbox relay
+        self.rabbitmq_url: str = os.getenv("RABBITMQ_URL", "")
+        self.events_enabled: bool = bool(self.rabbitmq_url) and os.getenv(
+            "EVENTS_ENABLED", "true"
+        ).strip().lower() not in {"0", "false", "no"}
+
+    def ensure_data_dir(self) -> None:
+        """Create the data directory when using a file-based SQLite database."""
+        if self.database_url.startswith("sqlite") and ":memory:" not in self.database_url:
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Cached settings singleton."""
+    return Settings()

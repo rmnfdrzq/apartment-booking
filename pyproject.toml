@@ -4,16 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]
-addopts = "-v --cov=app --cov-report=term-missing"
+pythonpath = [".", "services/apartments-service", "services/bookings-service"]
+addopts = "-v"
 filterwarnings = [
     "ignore::starlette.exceptions.StarletteDeprecationWarning",
 ]
-
-[tool.coverage.run]
-source = ["app"]
-branch = true
-
-[tool.coverage.report]
-show_missing = true
-skip_covered = false

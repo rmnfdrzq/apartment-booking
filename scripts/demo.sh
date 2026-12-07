@@ -136,7 +136,12 @@ booking_body() { # apartment_id guest_name email start end
 # --- server lifecycle --------------------------------------------------------------
 
 start_server() {
-    DATABASE_URL="sqlite:///$DB_FILE" "$PY" -m uvicorn app.main:app --host 127.0.0.1 --port "$PORT" \
+    DATABASE_URL="sqlite:///$DB_FILE" \
+    APARTMENTS_SERVICE_URL="http://127.0.0.1:$PORT" \
+    BOOKINGS_SERVICE_URL="http://127.0.0.1:$PORT" \
+    INTERNAL_API_TOKEN="demo-internal-token" \
+    PYTHONPATH="$ROOT_DIR/services/apartments-service:$ROOT_DIR/services/bookings-service:${PYTHONPATH:-}" \
+    "$PY" -m uvicorn scripts.dev_app:app --host 127.0.0.1 --port "$PORT" \
         >>"$SERVER_LOG" 2>&1 &
     SERVER_PID=$!
     local _
