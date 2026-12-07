@@ -141,10 +141,16 @@ def test_only_the_gateway_is_published_and_services_share_the_volume() -> None:
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
     services = compose["services"]
 
-    assert [name for name, svc in services.items() if svc.get("ports")] == ["gateway"]
+    published = {name: svc["ports"] for name, svc in services.items() if svc.get("ports")}
+    # Only the gateway is part of the application's public surface; Jaeger is a
+    # local observability tool, exposed solely for its UI and OTLP ingestion.
+    assert set(published) == {"gateway", "jaeger"}
+    assert published["gateway"] == ["8000:80"]
+    assert set(published["jaeger"]) == {"16686:16686", "4318:4318"}
     for name in ("apartments-service", "bookings-service"):
+        assert "OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318" in services[name]["environment"]
         assert "apartment_data:/app/data" in services[name]["volumes"]
-        assert services[name]["environment"] == ["DATABASE_URL=sqlite:////app/data/apartments.db"]
+        assert "DATABASE_URL=sqlite:////app/data/apartments.db" in services[name]["environment"]
     assert "app.microservices.apartments:app" in services["apartments-service"]["command"]
     assert "app.microservices.bookings:app" in services["bookings-service"]["command"]
 

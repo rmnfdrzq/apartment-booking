@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 
 from app.config import get_settings
 from app.database import Base, engine
+from app.tracing import setup_tracing
 
 settings = get_settings()
 
@@ -98,6 +99,9 @@ def create_app(
 
     for router in routers:
         app.include_router(router)
+
+    # No-op unless OTEL_EXPORTER_OTLP_ENDPOINT is set (Docker Compose points it at Jaeger).
+    setup_tracing(app, service, engine)
 
     @app.get(
         "/health",

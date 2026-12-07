@@ -15,6 +15,8 @@ x-backend: &backend
   restart: unless-stopped
   environment:
     - DATABASE_URL=sqlite:////app/data/apartments.db
+    - OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318 # spans go to the jaeger container
+    - OTEL_TRACES_SAMPLE_RATIO=1.0
   volumes:
     - apartment_data:/app/data # the same database file for both services
     - ./app:/app/app # live code updates during development (uvicorn --reload)
@@ -62,6 +64,18 @@ services:
         condition: service_healthy
       frontend:
         condition: service_healthy
+
+  # Distributed tracing UI + OTLP collector. Not needed by the app at runtime:
+  # if Jaeger is down, the services keep working and simply drop spans.
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    container_name: apartment-booking-jaeger
+    restart: unless-stopped
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+    ports:
+      - "16686:16686" # Jaeger UI: http://localhost:16686
+      - "4318:4318" # OTLP/HTTP, so a local uvicorn can export without Docker
 
 volumes:
   apartment_data:

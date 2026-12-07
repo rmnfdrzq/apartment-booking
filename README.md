@@ -190,6 +190,7 @@ flowchart LR
 | `frontend` | `frontend/Dockerfile` (nginx) | Static web application (`frontend/public`) | ❌ internal |
 | `apartments-service` | `Dockerfile` (FastAPI) | `/apartments`, `/apartments/search`, `/apartments/{id}` | ❌ internal |
 | `bookings-service` | `Dockerfile` (FastAPI) | `/bookings`, `/bookings/{id}`, `/bookings/{id}/cancel` | ❌ internal |
+| `jaeger` | `jaegertracing/all-in-one` | Trace UI + OTLP/HTTP collector (observability only) | ✅ 16686 (UI), 4318 (OTLP) |
 
 **Gateway routes** ([`gateway/nginx.conf`](gateway/nginx.conf)):
 
@@ -205,6 +206,39 @@ flowchart LR
 **Shared database (for now):** both services use the same SQLite file on the volume `apartment_data` (WAL mode, 30 s busy timeout). `bookings-service` reads apartments (existence, price) and `apartments-service` reads bookings (availability search, delete protection). The next step, a message queue that gives each service its own copy of the data it needs, is described in [`dev_plans/checkpoint-5-gateway/plan.md`](dev_plans/checkpoint-5-gateway/plan.md).
 
 **See the routing live:** `docker compose logs -f gateway` prints one line per request, e.g. `"POST /bookings HTTP/1.1" 201 -> bookings-service (172.18.0.3:8000)`.
+
+### Distributed tracing with Jaeger
+
+Both backend services export OpenTelemetry spans over OTLP/HTTP to the `jaeger` container
+([`app/tracing.py`](app/tracing.py)). Every request yields one HTTP server span (route, method,
+status) plus one SQL span per query (statement and table):
+
+```bash
+docker compose up -d --build
+open http://localhost:16686          # Jaeger UI -> Service: apartments-service / bookings-service
+curl -s "http://localhost:8000/apartments/search?start_date=2027-01-01&end_date=2027-01-05"
+```
+
+Tracing is **opt-in**: without `OTEL_EXPORTER_OTLP_ENDPOINT` the app starts exactly as before,
+and if Jaeger is down the services keep serving (spans are dropped, nothing fails).
+
+To trace a locally started API instead of the containers:
+
+```bash
+docker run --rm -d --name jaeger -p 16686:16686 -p 4318:4318 jaegertracing/all-in-one:1.62.0
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 uvicorn app.main:app --reload
+```
+
+| Variable | Default | Meaning |
+| :--- | :--- | :--- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset (tracing off) | Collector base URL; `/v1/traces` is appended |
+| `OTEL_SERVICE_NAME` | entrypoint service name | Name shown in the Jaeger service list |
+| `OTEL_TRACES_SAMPLE_RATIO` | `1.0` | Head-based sampling ratio (0.0–1.0) |
+| `OTEL_SDK_DISABLED` | unset | `true` turns tracing off even if an endpoint is set |
+
+`/health` is excluded from tracing (Docker polls it every 10 s). The nginx gateway is not
+instrumented: the root span belongs to the service that answered, which is still the complete
+server-side trace because each API call is handled by exactly one service.
 
 ### Layered Architecture (inside each service)
 
@@ -275,6 +309,7 @@ apartment-booking/
 │   │   └── bookings.py     # bookings-service entrypoint (US2, US4)
 │   ├── config.py           # Application settings (DB path, metadata)
 │   ├── database.py         # SQLAlchemy engine, PRAGMA listeners, & get_db dependency
+│   ├── tracing.py          # Optional OpenTelemetry -> Jaeger wiring (off without OTEL endpoint)
 │   ├── models.py           # Database entities (Apartment, Booking, BookingStatus)
 │   ├── schemas.py          # Pydantic schemas with examples & error structures
 │   ├── services/
@@ -300,7 +335,8 @@ apartment-booking/
     ├── test_overlap.py     # US4 comprehensive overlap collision tests
     ├── test_web_ui.py      # Automated tests for HTML single-page app & static assets
     ├── test_microservices.py # Service split, shared database, gateway & compose configuration
-    └── test_openapi.py     # OpenAPI schema validation & documentation tests
+    ├── test_openapi.py     # OpenAPI schema validation & documentation tests
+    └── test_tracing.py     # Optional Jaeger/OTel wiring: env gating & idempotent setup
 ```
 
 ---
