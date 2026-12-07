@@ -46,3 +46,20 @@ def test_settings_ensure_data_dir(tmp_path: Path) -> None:
     settings.database_url = "sqlite:///:memory:"
     settings.ensure_data_dir()
     assert not non_existent.exists()
+
+
+def test_default_database_path_is_service_owned(monkeypatch) -> None:
+    """Without overrides, the service opens its own file and never the other's."""
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("BOOKINGS_DATABASE_URL", raising=False)
+    settings = Settings()
+
+    assert settings.database_url.endswith("/data/bookings.db")
+    assert "apartments.db" not in settings.database_url
+
+
+def test_bookings_database_url_takes_precedence(monkeypatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///shared.db")
+    monkeypatch.setenv("BOOKINGS_DATABASE_URL", "sqlite:///bookings-only.db")
+
+    assert Settings().database_url == "sqlite:///bookings-only.db"

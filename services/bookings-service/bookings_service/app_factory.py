@@ -1,7 +1,7 @@
-"""Builds FastAPI applications that share middleware, error handling, lifespan and /health.
+"""Builds the bookings-service FastAPI application.
 
-Used by the monolith (`app.main`, local development and tests) and by the two
-microservices (`app.microservices.apartments`, `app.microservices.bookings`).
+Schema creation belongs to Alembic; the lifespan only prepares the data
+directory and releases database connections on shutdown.
 """
 
 import math
@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from bookings_service.config import get_settings
-from bookings_service.database import Base, engine
+from bookings_service.database import engine
 from bookings_service.tracing import setup_tracing
 
 settings = get_settings()
@@ -37,9 +37,8 @@ TAG_SYSTEM = {
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, Any]:
-    """Create the data directory and tables on startup, release connections on shutdown."""
+    """Prepare the data directory on startup, release connections on shutdown."""
     settings.ensure_data_dir()
-    Base.metadata.create_all(bind=engine)
     yield
     engine.dispose()
 

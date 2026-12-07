@@ -71,3 +71,34 @@ def test_only_the_gateway_and_jaeger_are_published() -> None:
     published = {name: svc["ports"] for name, svc in compose["services"].items() if svc.get("ports")}
     assert set(published) == {"gateway", "jaeger"}
     assert published["gateway"] == ["8000:80"]
+
+
+def test_compose_gives_each_service_its_own_database_and_volume() -> None:
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+    services = compose["services"]
+
+    apartments = services["apartments-service"]
+    bookings = services["bookings-service"]
+
+    assert "APARTMENTS_DATABASE_URL=sqlite:////app/data/apartments.db" in apartments["environment"]
+    assert "BOOKINGS_DATABASE_URL=sqlite:////app/data/bookings.db" in bookings["environment"]
+    assert any("apartments_data:/app/data" in volume for volume in apartments["volumes"])
+    assert any("bookings_data:/app/data" in volume for volume in bookings["volumes"])
+    assert set(compose["volumes"]) == {"apartments_data", "bookings_data"}
+    assert "apartment_data" not in compose["volumes"]
+
+
+def test_compose_contains_no_shared_database_reference() -> None:
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+    dumped = yaml.safe_dump(compose)
+
+    assert "./services/apartments-service/apartments_service" in dumped
+    assert "./services/bookings-service/bookings_service" in dumped
+    assert "apartment_data" not in dumped
+
+
+def test_dockerfiles_run_migrations_before_the_server() -> None:
+    for service in ("apartments-service", "bookings-service"):
+        dockerfile = (ROOT / "services" / service / "Dockerfile").read_text()
+        assert "alembic upgrade head" in dockerfile
+        assert "COPY migrations/" in dockerfile

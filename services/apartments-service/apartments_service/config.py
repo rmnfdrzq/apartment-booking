@@ -13,7 +13,11 @@ class Settings:
         self.data_dir: Path = self.base_dir / "data"
 
         default_db_path = (self.data_dir / "apartments.db").as_posix()
-        self.database_url: str = os.getenv("DATABASE_URL", f"sqlite:///{default_db_path}")
+        self.database_url: str = (
+            os.getenv("APARTMENTS_DATABASE_URL")
+            or os.getenv("DATABASE_URL")
+            or f"sqlite:///{default_db_path}"
+        )
 
         self.service_name = "apartments-service"
         self.app_title: str = "Apartment Booking API - Apartments Service"
