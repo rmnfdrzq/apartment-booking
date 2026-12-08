@@ -11,3 +11,10 @@ def test_health_check_returns_200(client: TestClient) -> None:
     assert data["service"] == "apartments-service"
     assert "app" in data
     assert "version" in data
+
+
+def test_ready_check_reports_the_database(client: TestClient) -> None:
+    response = client.get("/ready")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ready", "service": "apartments-service"}

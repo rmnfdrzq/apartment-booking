@@ -1,6 +1,6 @@
-# GitLab CI for the Apartment Booking app — same checks as .github/workflows/:
-#   Workflow 1 "Build & Unit Tests": unit-tests + docker-image (Kaniko build)
-#   Workflow 2 "Coverage Gate":      coverage-check (fails below 80 %)
+# GitLab CI for the Apartment Booking microservices — same checks as .github/workflows/:
+#   "Build & Tests": per-service tests, cross-service tests, Kaniko image builds
+#   "Coverage Gate": per-service coverage (fails below 80 %)
 # Test results appear under the pipeline's "Tests" tab, coverage on the job and in merge requests.
 
 workflow:
@@ -28,42 +28,70 @@ variables:
       - .cache/pip
   before_script:
     - python -m pip install --upgrade pip
-    - pip install -r requirements.txt
 
-# ---- Workflow 1: build & unit tests --------------------------------------------
+# ---- Workflow 1: build & tests -------------------------------------------------
 
-unit-tests:
+service-tests:
   extends: .python
   stage: test
   timeout: 15m
+  parallel:
+    matrix:
+      - SERVICE: [apartments-service, bookings-service]
+  before_script:
+    - !reference [.python, before_script]
+    - pip install -r "services/$SERVICE/requirements.txt"
   script:
-    - python -c "from app.main import app; print(len(app.openapi()['paths']), 'API paths')"
-    - python -m pytest --no-cov --junitxml=reports/unit-tests.xml
+    - mkdir -p reports
+    - cd "services/$SERVICE"
+    - python -m pytest --no-cov --junitxml="$CI_PROJECT_DIR/reports/$SERVICE.xml"
   after_script:
-    - python scripts/ci_summary.py --junit reports/unit-tests.xml || true
+    - python "$CI_PROJECT_DIR/scripts/ci_summary.py" --junit "$CI_PROJECT_DIR/reports/$SERVICE.xml" || true
   artifacts:
     when: always
     expire_in: 30 days
     paths:
-      - reports/unit-tests.xml
+      - reports/$SERVICE.xml
     reports:
-      junit: reports/unit-tests.xml
+      junit: reports/$SERVICE.xml
+
+integration-tests:
+  extends: .python
+  stage: test
+  timeout: 15m
+  before_script:
+    - !reference [.python, before_script]
+    - pip install -r services/apartments-service/requirements.txt -r services/bookings-service/requirements.txt
+  script:
+    - mkdir -p reports
+    - python -m pytest tests --no-cov --junitxml=reports/integration.xml
+    - python scripts/check_no_shared_db.py
+  after_script:
+    - python "$CI_PROJECT_DIR/scripts/ci_summary.py" --junit "$CI_PROJECT_DIR/reports/integration.xml" || true
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - reports/integration.xml
+    reports:
+      junit: reports/integration.xml
 
 docker-image:
-  # Builds the image from the same Dockerfile with Kaniko, which needs no Docker daemon and no
+  # Builds every Dockerfile with Kaniko, which needs no Docker daemon and no
   # privileged mode (the university shared runners do not allow Docker-in-Docker).
-  # Every Dockerfile instruction is executed, so a broken Dockerfile or dependency fails this job.
-  # One job per image of the Docker Compose stack.
   stage: build
-  timeout: 15m
+  timeout: 20m
   image:
     name: gcr.io/kaniko-project/executor:v1.23.2-debug
     entrypoint: [""]
   parallel:
     matrix:
-      - IMAGE: backend
+      - IMAGE: apartments-service
         CONTEXT: "."
-        DOCKERFILE: Dockerfile
+        DOCKERFILE: services/apartments-service/Dockerfile
+      - IMAGE: bookings-service
+        CONTEXT: "."
+        DOCKERFILE: services/bookings-service/Dockerfile
       - IMAGE: frontend
         CONTEXT: frontend
         DOCKERFILE: frontend/Dockerfile
@@ -81,30 +109,41 @@ docker-image:
     - ls -lh image.tar
     - echo "Docker image apartment-booking-$IMAGE:ci built successfully."
 
-# ---- Workflow 2: coverage gate --------------------------------------------------
+# ---- Workflow 2: per-service coverage gate -------------------------------------
 
 coverage-check:
   extends: .python
   stage: quality
   needs: []
   timeout: 15m
+  parallel:
+    matrix:
+      - SERVICE: apartments-service
+        PACKAGE: apartments_service
+      - SERVICE: bookings-service
+        PACKAGE: bookings_service
+  before_script:
+    - !reference [.python, before_script]
+    - pip install -r "services/$SERVICE/requirements.txt"
   script:
-    # Failing tests are reported by unit-tests; this job only judges coverage.
+    # Failing tests are reported by service-tests; this job judges coverage.
+    - cd "services/$SERVICE"
+    - mkdir -p reports
     - >
       python -m pytest -q
-      --cov=app --cov-report=term-missing
+      --cov="$PACKAGE" --cov-report=term-missing
       --cov-report=xml:reports/coverage.xml --cov-report=html:reports/coverage-html
-      || echo "Some tests failed (see the unit-tests job); coverage is still measured."
+      || echo "Some tests failed (see service-tests); coverage is still measured."
     - python -m coverage report --fail-under="$COVERAGE_MIN" --format=total
   after_script:
-    - python scripts/ci_summary.py --coverage reports/coverage.xml --threshold "$COVERAGE_MIN" || true
+    - python "$CI_PROJECT_DIR/scripts/ci_summary.py" --coverage "$CI_PROJECT_DIR/services/$SERVICE/reports/coverage.xml" --threshold "$COVERAGE_MIN" || true
   coverage: '/^TOTAL.+?(\d+(?:\.\d+)?)%$/'
   artifacts:
     when: always
     expire_in: 30 days
     paths:
-      - reports/
+      - services/$SERVICE/reports/
     reports:
       coverage_report:
         coverage_format: cobertura
-        path: reports/coverage.xml
+        path: services/$SERVICE/reports/coverage.xml

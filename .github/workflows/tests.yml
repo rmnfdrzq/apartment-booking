@@ -1,6 +1,6 @@
-# Workflow 1: build the application, run the unit tests, build the Docker image
-# and run the tests again inside the image.
-name: Build & Unit Tests
+# Workflow 1: test each service, run the cross-service suite, build every image
+# and smoke-test the gateway stack through docker compose.
+name: Build & Tests
 
 on:
   push:
@@ -14,102 +14,158 @@ concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  PYTHON_VERSION: "3.12"
+
 jobs:
-  unit-tests:
-    name: Unit tests (Python 3.12)
+  service-tests:
+    name: Unit tests (${{ matrix.service }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [apartments-service, bookings-service]
     steps:
       - name: Check out code
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.12
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
+          cache-dependency-path: services/${{ matrix.service }}/requirements.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r services/${{ matrix.service }}/requirements.txt
 
-      - name: Build check (application imports and API schema loads)
-        run: python -c "from app.main import app; print(len(app.openapi()['paths']), 'API paths')"
-
-      - name: Run unit tests
-        run: python -m pytest --no-cov --junitxml=reports/unit-tests.xml
+      - name: Run service tests
+        run: |
+          mkdir -p reports
+          cd services/${{ matrix.service }}
+          python -m pytest --no-cov \
+            --junitxml="$GITHUB_WORKSPACE/reports/${{ matrix.service }}.xml"
 
       - name: Show test results
         if: always()
-        run: python scripts/ci_summary.py --junit reports/unit-tests.xml >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          python scripts/ci_summary.py \
+            --junit "reports/${{ matrix.service }}.xml" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: unit-test-report
-          path: reports/unit-tests.xml
+          name: tests-${{ matrix.service }}
+          path: reports/${{ matrix.service }}.xml
           if-no-files-found: warn
 
-  docker-image:
-    name: Docker image (build, tests in container, health check)
+  integration-tests:
+    name: Cross-service tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            services/apartments-service/requirements.txt
+            services/bookings-service/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r services/apartments-service/requirements.txt \
+                      -r services/bookings-service/requirements.txt
+
+      - name: Run integration tests
+        run: |
+          mkdir -p reports
+          python -m pytest tests --no-cov --junitxml=reports/integration.xml
+
+      - name: Verify services never share code or tables
+        run: python scripts/check_no_shared_db.py
+
+      - name: Show test results
+        if: always()
+        run: python scripts/ci_summary.py --junit reports/integration.xml >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tests-integration
+          path: reports/integration.xml
+          if-no-files-found: warn
+
+  docker-images:
+    name: Docker image (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: apartments-service
+            context: .
+            dockerfile: services/apartments-service/Dockerfile
+          - image: bookings-service
+            context: .
+            dockerfile: services/bookings-service/Dockerfile
+          - image: frontend
+            context: frontend
+            dockerfile: frontend/Dockerfile
+          - image: gateway
+            context: .
+            dockerfile: gateway/Dockerfile
     steps:
       - name: Check out code
         uses: actions/checkout@v4
 
       - name: Build Docker image
-        run: docker build --tag apartment-booking:ci .
-
-      - name: Run unit tests inside the image
         run: |
-          mkdir -p reports && chmod 777 reports
-          docker run --rm -v "$PWD/reports:/reports" apartment-booking:ci \
-            python -m pytest --no-cov -p no:cacheprovider --junitxml=/reports/docker-tests.xml
+          docker build \
+            --tag "apartment-booking-${{ matrix.image }}:ci" \
+            --file "${{ matrix.dockerfile }}" \
+            "${{ matrix.context }}"
 
-      - name: Start container and check /health
+      - name: Smoke-test the container
+        if: matrix.image == 'apartments-service' || matrix.image == 'bookings-service'
         run: |
-          docker run -d --name apartment-booking -p 8000:8000 apartment-booking:ci
-          for _ in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8000/health; then
+          docker run -d --name "smoke-${{ matrix.image }}" -p 8001:8000 \
+            -e INTERNAL_API_TOKEN=ci \
+            "apartment-booking-${{ matrix.image }}:ci"
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8001/health; then
               echo
               exit 0
             fi
             sleep 1
           done
-          docker logs apartment-booking
+          docker logs "smoke-${{ matrix.image }}"
           exit 1
-
-      - name: Show image and test results
-        if: always()
-        run: |
-          {
-            echo "## 🐳 Docker image"
-            echo
-            echo "| Image | Size | Base |"
-            echo "| :--- | ---: | :--- |"
-            echo "| \`apartment-booking:ci\` | $(docker image inspect apartment-booking:ci --format '{{.Size}}' 2>/dev/null | awk '{printf "%.0f MB", $1/1000000}') | python:3.12-slim |"
-            echo
-            echo "Tests inside the backend container (demo-script and web UI tests are skipped there: no curl, and the frontend has its own container):"
-            echo
-            python3 scripts/ci_summary.py --junit reports/docker-tests.xml
-          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Stop container
         if: always()
-        run: docker rm -f apartment-booking || true
+        run: docker rm -f "smoke-${{ matrix.image }}" || true
 
   compose-stack:
     name: Gateway stack (docker compose, demo through gateway)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Check out code
         uses: actions/checkout@v4
 
-      - name: Start gateway, frontend and both services
+      - name: Start gateway, frontend, both services and the broker
         run: docker compose up -d --build --wait --wait-timeout 180
 
       - name: Only the gateway is reachable from outside
@@ -125,7 +181,7 @@ jobs:
       - name: Run end-to-end demo through the gateway
         run: BASE_URL=http://127.0.0.1:8000 NO_COLOR=1 ./scripts/demo.sh
 
-      - name: Data survives restarting all containers (shared volume)
+      - name: Data survives restarting all containers
         run: |
           id=$(curl -fsS -X POST http://127.0.0.1:8000/apartments -H 'Content-Type: application/json' \
             -d '{"title": "Persistence check", "address": "Via Roma 1", "price_per_night": 50, "max_guests": 1}' \

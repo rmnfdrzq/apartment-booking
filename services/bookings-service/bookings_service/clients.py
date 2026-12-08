@@ -1,5 +1,6 @@
 """Typed HTTP client for the private apartments-service API."""
 
+from functools import lru_cache
 import threading
 import time
 from collections.abc import Iterator
@@ -51,6 +52,11 @@ class CircuitBreaker:
                 self._opened_at = time.monotonic()
 
 
+# One breaker per process: a fresh breaker per request would never accumulate
+# enough failures to open.
+_DEFAULT_BREAKER = CircuitBreaker()
+
+
 class ApartmentsClient:
     """Client for the authoritative apartment quote."""
 
@@ -68,7 +74,7 @@ class ApartmentsClient:
             transport=transport,
             headers={"X-Internal-Token": token, "Accept": "application/json"},
         )
-        self._breaker = breaker or CircuitBreaker()
+        self._breaker = breaker or _DEFAULT_BREAKER
 
     def close(self) -> None:
         self._client.close()
@@ -100,15 +106,24 @@ class ApartmentsClient:
         return dict(response.json())
 
 
-def get_apartments_client() -> Iterator[ApartmentsClient]:
-    """FastAPI dependency yielding a client and closing its connection pool."""
+@lru_cache(maxsize=1)
+def _shared_client() -> ApartmentsClient:
+    """Process-wide client so connections and the circuit breaker are reused."""
     settings = get_settings()
-    client = ApartmentsClient(
+    return ApartmentsClient(
         base_url=settings.apartments_service_url,
         token=settings.internal_api_token,
         timeout=settings.internal_timeout_seconds,
     )
-    try:
-        yield client
-    finally:
-        client.close()
+
+
+def get_apartments_client() -> Iterator[ApartmentsClient]:
+    """FastAPI dependency returning the shared client."""
+    yield _shared_client()
+
+
+def close_shared_client() -> None:
+    """Close the shared HTTP pool at application shutdown."""
+    if _shared_client.cache_info().currsize:
+        _shared_client().close()
+        _shared_client.cache_clear()

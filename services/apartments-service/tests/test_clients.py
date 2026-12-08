@@ -68,3 +68,54 @@ def test_circuit_breaker_opens_after_repeated_failures() -> None:
         client.close()
 
     assert calls["count"] == 2
+
+
+def test_circuit_breaker_allows_a_probe_after_the_reset_timeout() -> None:
+    breaker = CircuitBreaker(threshold=1, reset_timeout=0)
+    client = make_client(lambda request: httpx.Response(500), breaker)
+    try:
+        with pytest.raises(UpstreamUnavailable):
+            client.active_bookings("apt-1")
+        # reset_timeout=0 means the breaker is immediately half-open again.
+        with pytest.raises(UpstreamUnavailable):
+            client.active_bookings("apt-1")
+    finally:
+        client.close()
+
+
+def test_occupancy_feed_passes_pagination_and_returns_rows() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/internal/bookings/occupancy"
+        assert request.url.params["limit"] == "10"
+        assert request.url.params["offset"] == "20"
+        assert request.url.params["updated_since"] == "2026-01-01T00:00:00Z"
+        return httpx.Response(200, json=[{"booking_id": "b-1"}])
+
+    client = make_client(handler)
+    try:
+        assert client.occupancy_feed("2026-01-01T00:00:00Z", limit=10, offset=20) == [
+            {"booking_id": "b-1"}
+        ]
+    finally:
+        client.close()
+
+
+def test_client_error_raises_upstream_unavailable() -> None:
+    client = make_client(lambda request: httpx.Response(400))
+    try:
+        with pytest.raises(UpstreamUnavailable, match="unexpected status 400"):
+            client.active_bookings("apt-1")
+    finally:
+        client.close()
+
+
+def test_network_error_raises_upstream_unavailable() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    client = make_client(handler)
+    try:
+        with pytest.raises(UpstreamUnavailable, match="unreachable"):
+            client.active_bookings("apt-1")
+    finally:
+        client.close()

@@ -63,6 +63,27 @@ def test_relay_only_publishes_unpublished_rows(session_factory: sessionmaker[Ses
         assert row.published_at is not None
 
 
+def test_relay_prunes_only_old_published_rows(session_factory: sessionmaker[Session]) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    event = build_event("booking.created", DATA["booking_id"], 1, DATA)
+    old = build_event("booking.created", "old-booking", 1, DATA)
+    with session_factory() as db:
+        enqueue(db, event)
+        enqueue(db, old)
+        db.commit()
+        old_row = db.get(OutboxEvent, old["event_id"])
+        old_row.published_at = datetime.now(timezone.utc) - timedelta(days=30)
+        db.commit()
+
+    relay = OutboxRelay(session_factory, "amqp://unused")
+    assert relay.prune_published() == 1
+
+    with session_factory() as db:
+        assert db.get(OutboxEvent, old["event_id"]) is None
+        assert db.get(OutboxEvent, event["event_id"]) is not None
+
+
 class FakeExchange:
     def __init__(self) -> None:
         self.message = None

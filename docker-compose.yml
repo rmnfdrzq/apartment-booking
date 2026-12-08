@@ -32,7 +32,7 @@ services:
       - apartments_data:/app/data
       - ./services/apartments-service/apartments_service:/app/apartments_service
     healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready')"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -59,7 +59,7 @@ services:
       - bookings_data:/app/data
       - ./services/bookings-service/bookings_service:/app/bookings_service
     healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready')"]
       interval: 10s
       timeout: 3s
       retries: 3

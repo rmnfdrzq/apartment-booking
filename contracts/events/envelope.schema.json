@@ -61,6 +61,10 @@
       "type": ["string", "null"],
       "description": "W3C trace id, when tracing is enabled."
     },
+    "traceparent": {
+      "type": ["string", "null"],
+      "description": "W3C traceparent, when tracing is enabled."
+    },
     "data": {
       "type": "object"
     }

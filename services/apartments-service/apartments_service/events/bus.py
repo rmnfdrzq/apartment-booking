@@ -7,7 +7,13 @@ from typing import Any, Mapping, Sequence
 
 import aio_pika
 from aio_pika import DeliveryMode, ExchangeType, Message
-from aio_pika.abc import AbstractChannel, AbstractExchange, AbstractQueue, AbstractRobustConnection
+from aio_pika.abc import (
+    AbstractChannel,
+    AbstractExchange,
+    AbstractIncomingMessage,
+    AbstractQueue,
+    AbstractRobustConnection,
+)
 
 from apartments_service.events.contracts import validate_event
 
@@ -70,4 +76,29 @@ async def publish_event(exchange: AbstractExchange, event: Mapping[str, Any]) ->
             headers=headers,
         ),
         routing_key=str(event["event_type"]),
+    )
+
+
+async def publish_retry(
+    exchange: AbstractExchange,
+    message: AbstractIncomingMessage,
+    retry_count: int,
+) -> None:
+    """Republish a failed delivery with an incremented retry counter.
+
+    The caller must acknowledge the original message only after this coroutine
+    returns, so an interrupted retry is redelivered instead of being lost.
+    """
+    headers = dict(message.headers or {})
+    headers["x-retry-count"] = retry_count
+    await exchange.publish(
+        Message(
+            body=message.body,
+            headers=headers,
+            delivery_mode=message.delivery_mode,
+            content_type=message.content_type,
+            message_id=message.message_id,
+            type=message.type,
+        ),
+        routing_key=message.routing_key or message.type,
     )

@@ -2,7 +2,7 @@
 
 from typing import Any, Dict, List, Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Header, status
 from sqlalchemy.orm import Session
 
 from bookings_service.clients import ApartmentsClient, get_apartments_client
@@ -58,9 +58,17 @@ def create_booking(
     payload: BookingCreate,
     db: Session = Depends(get_db),
     client: ApartmentsClient = Depends(get_apartments_client),
+    idempotency_key: Optional[str] = Header(
+        None,
+        max_length=255,
+        description=(
+            "Optional client-generated key. Replaying the same request with the "
+            "same key returns the original booking instead of creating a duplicate."
+        ),
+    ),
 ) -> BookingResponse:
     """Create a new booking."""
-    return booking_service.create_booking(db, payload, client)
+    return booking_service.create_booking(db, payload, client, idempotency_key)
 
 
 @router.get(

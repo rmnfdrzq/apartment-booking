@@ -11,7 +11,8 @@
 #   BASE_URL=http://127.0.0.1:8000 ./scripts/demo.sh    # uses a server that is already running
 #
 # Requirements: bash 3.2+, curl, and the project's Python dependencies
-# (pip install -r requirements.txt). Works on macOS and Linux.
+# (pip install -r services/apartments-service/requirements.txt
+#              -r services/bookings-service/requirements.txt). Works on macOS and Linux.
 
 set -euo pipefail
 
@@ -178,7 +179,7 @@ start_server() {
     done
     printf '%sServer did not start. Log:%s\n' "$RED" "$RESET" >&2
     tail -n 20 "$SERVER_LOG" >&2
-    printf '\nHint: install dependencies with  pip install -r requirements.txt\n' >&2
+    printf '\nHint: install dependencies with\n  pip install -r services/apartments-service/requirements.txt -r services/bookings-service/requirements.txt\n' >&2
     exit 1
 }
 

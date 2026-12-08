@@ -79,3 +79,16 @@ def test_circuit_breaker_opens_after_repeated_failures() -> None:
         client.close()
 
     assert calls["count"] == 2
+
+
+def test_shared_client_is_reused_and_closed() -> None:
+    from bookings_service import clients
+
+    clients.close_shared_client()
+    shared = clients._shared_client()  # noqa: SLF001 - cache identity is the point
+
+    assert clients._shared_client() is shared  # noqa: SLF001
+    assert next(clients.get_apartments_client()) is shared
+
+    clients.close_shared_client()
+    assert clients._shared_client.cache_info().currsize == 0  # noqa: SLF001

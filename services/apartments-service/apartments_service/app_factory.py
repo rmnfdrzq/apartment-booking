@@ -16,7 +16,9 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 
+from apartments_service.clients import close_shared_client
 from apartments_service.config import get_settings
 from apartments_service.database import engine
 from apartments_service.tracing import setup_tracing
@@ -61,6 +63,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, Any]:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
         engine.dispose()
+        close_shared_client()
 
 
 def _json_safe(value: Any) -> Any:
@@ -112,7 +115,7 @@ def create_app(
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
-        allow_credentials=True,
+        allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
     )
@@ -138,5 +141,29 @@ def create_app(
             "version": settings.app_version,
             "service": service,
         }
+
+    @app.get(
+        "/ready",
+        tags=["System"],
+        include_in_schema=False,
+        summary="Readiness check",
+        description="Verify that the service can reach its own database.",
+        responses={503: {"description": "Database is not reachable"}},
+    )
+    def readiness_check() -> JSONResponse:
+        """Return 200 only when the service database answers a trivial query."""
+        try:
+            with engine.connect() as connection:
+                connection.execute(text("SELECT 1"))
+        except Exception as exc:  # pragma: no cover - depends on the database
+            logger.warning("readiness check failed for %s: %s", service, exc)
+            return JSONResponse(
+                status_code=503,
+                content={"status": "unavailable", "service": service},
+            )
+        return JSONResponse(
+            status_code=200,
+            content={"status": "ready", "service": service},
+        )
 
     return app

@@ -99,3 +99,17 @@ def test_internal_endpoints_require_token(client: TestClient) -> None:
 def test_internal_paths_are_not_in_the_public_schema(client: TestClient) -> None:
     paths = client.get("/openapi.json").json()["paths"]
     assert not [path for path in paths if path.startswith("/internal")]
+
+
+def test_internal_api_fails_closed_when_no_token_is_configured(
+    client: TestClient, monkeypatch
+) -> None:
+    from bookings_service.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "internal_api_token", "")
+
+    response = client.get(
+        "/internal/apartments/apt-1/active-bookings", headers=HEADERS
+    )
+
+    assert response.status_code == 503

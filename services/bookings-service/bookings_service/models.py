@@ -55,6 +55,9 @@ class OutboxEvent(Base):
     """Transactional outbox for booking lifecycle events."""
 
     __tablename__ = "booking_outbox_events"
+    __table_args__ = (
+        Index("ix_booking_outbox_unpublished", "published_at", "created_at"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     event_type: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
@@ -73,8 +76,23 @@ class ProcessedEvent(Base):
     """Consumer-side deduplication of at-least-once events."""
 
     __tablename__ = "processed_events"
+    __table_args__ = (Index("ix_processed_events_processed_at", "processed_at"),)
 
     event_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     processed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class IdempotencyKey(Base):
+    """Stores results of idempotent requests."""
+
+    __tablename__ = "idempotency_keys"
+    __table_args__ = (Index("ix_idempotency_keys_created_at", "created_at"),)
+
+    key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    response_body: Mapped[str] = mapped_column(Text, nullable=False)
+    status_code: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

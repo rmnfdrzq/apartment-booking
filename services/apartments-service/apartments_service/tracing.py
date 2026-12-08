@@ -30,6 +30,11 @@ try:
     from opentelemetry.sdk.trace.export import BatchSpanProcessor
     from opentelemetry.sdk.trace.sampling import ParentBased, TraceIdRatioBased
 
+    try:
+        from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
+    except ImportError:  # optional extra; manual traceparent injection still works
+        HTTPXClientInstrumentor = None  # type: ignore[assignment,misc]
+
     OTEL_AVAILABLE = True
 except ImportError:  # tracing dependencies are optional
     OTEL_AVAILABLE = False
@@ -85,6 +90,10 @@ def setup_tracing(app: Any, service: str, engine: Any = None) -> None:
         FastAPIInstrumentor.instrument_app(app, excluded_urls="/health")
         if engine is not None:
             SQLAlchemyInstrumentor().instrument(engine=engine)
+        if HTTPXClientInstrumentor is not None:
+            # Creates a client span and injects traceparent on every outbound
+            # call, so one trace spans gateway -> service -> service.
+            HTTPXClientInstrumentor().instrument()
     except Exception:  # observability must never keep the API from starting
         logger.exception("OpenTelemetry setup failed for %s; continuing without tracing", service)
         return

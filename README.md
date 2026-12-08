@@ -167,7 +167,7 @@ classDiagram
 > [!IMPORTANT]
 > **No!** SQLite is an embedded database included directly in the Python standard library. You do **not** need PostgreSQL, MySQL, Docker, or background database services. 
 > 
-> When the API starts, it automatically creates the database file at `./data/apartments.db` and initializes all tables and indexes. All data is saved persistently to disk and survives server restarts.
+> When the API starts, it applies the owning service's Alembic migrations and opens that service's SQLite file. Containers use `/app/data/apartments.db` and `/app/data/bookings.db`; the local development server uses `services/*/data/*.db`. All data is saved persistently to disk and survives server restarts.
 
 ### Container Architecture (Docker Compose)
 
@@ -180,16 +180,19 @@ flowchart LR
     G -->|/bookings...| K[bookings-service<br/>FastAPI: US2, US4]
     G -->|/ and /static/...| F[frontend<br/>nginx, static files]
     G -->|/docs, /openapi.json| G
-    A --> D[(SQLite apartments.db<br/>volume apartment_data)]
-    K --> D
+    A --> AD[(SQLite apartments.db<br/>volume apartments_data)]
+    K --> KD[(SQLite bookings.db<br/>volume bookings_data)]
+    A <-->|internal HTTP| K
+    A & K -->|events| R[(RabbitMQ)]
 ```
 
 | Container | Image | Responsibility | Reachable from host |
 | :--- | :--- | :--- | :---: |
 | `gateway` | `gateway/Dockerfile` (nginx) | Single entry point; routes by path; publishes API docs | ✅ port 8000 |
 | `frontend` | `frontend/Dockerfile` (nginx) | Static web application (`frontend/public`) | ❌ internal |
-| `apartments-service` | `Dockerfile` (FastAPI) | `/apartments`, `/apartments/search`, `/apartments/{id}` | ❌ internal |
-| `bookings-service` | `Dockerfile` (FastAPI) | `/bookings`, `/bookings/{id}`, `/bookings/{id}/cancel` | ❌ internal |
+| `apartments-service` | `services/apartments-service/Dockerfile` | `/apartments`, `/apartments/search`, `/apartments/{id}`, `/internal/*` | ❌ internal |
+| `bookings-service` | `services/bookings-service/Dockerfile` | `/bookings`, `/bookings/{id}`, `/bookings/{id}/cancel`, `/internal/*` | ❌ internal |
+| `rabbitmq` | `rabbitmq:3-management` | Durable topic exchange, consumer queues, DLQ | ✅ 15672 (management UI) |
 | `jaeger` | `jaegertracing/all-in-one` | Trace UI + OTLP/HTTP collector (observability only) | ✅ 16686 (UI), 4318 (OTLP) |
 
 **Gateway routes** ([`gateway/nginx.conf`](gateway/nginx.conf)):
@@ -203,14 +206,14 @@ flowchart LR
 | `/docs`, `/openapi.json` | gateway (complete spec of all services) |
 | everything else | `frontend` |
 
-**Shared database (for now):** both services use the same SQLite file on the volume `apartment_data` (WAL mode, 30 s busy timeout). `bookings-service` reads apartments (existence, price) and `apartments-service` reads bookings (availability search, delete protection). The next step, a message queue that gives each service its own copy of the data it needs, is described in [`dev_plans/checkpoint-5-gateway/plan.md`](dev_plans/checkpoint-5-gateway/plan.md).
+**Independent databases:** each service owns its own SQLite file and named volume (`apartments_data`, `bookings_data`) in WAL mode with a 30 s busy timeout. Cross-service reads go through private, token-protected `/internal` endpoints; `bookings-service` validates apartments synchronously, while `apartments-service` keeps a `booking_occupancy` read model fed by RabbitMQ events (`booking.created`, `booking.updated`, `booking.cancelled`). Deleting an apartment publishes `apartment.deleted`, and the bookings consumer purges its rows. Details: [`docs/architecture.md`](docs/architecture.md) and the event catalogue in [`docs/events.md`](docs/events.md).
 
 **See the routing live:** `docker compose logs -f gateway` prints one line per request, e.g. `"POST /bookings HTTP/1.1" 201 -> bookings-service (172.18.0.3:8000)`.
 
 ### Distributed tracing with Jaeger
 
 Both backend services export OpenTelemetry spans over OTLP/HTTP to the `jaeger` container
-([`app/tracing.py`](app/tracing.py)). Every request yields one HTTP server span (route, method,
+([`services/apartments-service/apartments_service/tracing.py`](services/apartments-service/apartments_service/tracing.py) and the bookings equivalent). Every request yields one HTTP server span (route, method,
 status) plus one SQL span per query (statement and table):
 
 ```bash
@@ -226,7 +229,7 @@ To trace a locally started API instead of the containers:
 
 ```bash
 docker run --rm -d --name jaeger -p 16686:16686 -p 4318:4318 jaegertracing/all-in-one:1.62.0
-OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 uvicorn app.main:app --reload
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 python -m uvicorn scripts.dev_app:app --reload
 ```
 
 | Variable | Default | Meaning |
@@ -253,9 +256,9 @@ server-side trace because each API call is handled by exactly one service.
                  │
                  ▼
    [ Data Layer (SQLAlchemy ORM) ]
-                 │  (Composite Index & Foreign Key RESTRICT)
+                 │  (per-service models, indexes & constraints)
                  ▼
-   [ SQLite File: ./data/apartments.db (WAL Mode) ]
+   [ SQLite: apartments.db | bookings.db (one owner each, WAL Mode) ]
 ```
 
 ---
@@ -265,8 +268,7 @@ server-side trace because each API call is handled by exactly one service.
 ```text
 apartment-booking/
 ├── README.md               # Complete project documentation & demonstration guide
-├── Dockerfile              # Backend image (Python 3.12-slim), used by both services
-├── docker-compose.yml      # gateway + frontend + apartments-service + bookings-service, shared volume
+├── docker-compose.yml      # gateway + frontend + both services + RabbitMQ + Jaeger
 ├── gateway/
 │   ├── Dockerfile          # nginx gateway image
 │   ├── nginx.conf          # Path-based routing to services and frontend
@@ -281,9 +283,8 @@ apartment-booking/
 │           └── app.js      # Client-side workflows & Fetch API logic
 ├── .dockerignore           # Ignored files for lean Docker build context
 ├── pyproject.toml          # Pytest, coverage, and warning suppression settings
-├── requirements.txt        # Pinned Python dependencies
 ├── data/
-│   └── .gitkeep            # Directory holding the persistent SQLite DB file
+│   └── .gitkeep            # Legacy shared DB location (migration source only)
 ├── dev_plans/
 │   ├── roadmap.md          # Multi-phase development roadmap & dependency graph
 │   ├── part0-scaffold/plan.md # Plan for initial setup & test harness
@@ -299,44 +300,58 @@ apartment-booking/
 │   └── openapi.yaml        # Enriched OpenAPI 3.1 specification (YAML format)
 ├── scripts/
 │   ├── demo.sh             # One-command CLI demo (all user stories + persistence)
+│   ├── dev_app.py          # Both services in one process for local UI development
+│   ├── migrate_split_db.py # Copy a legacy shared DB into the two service DBs
+│   ├── rebuild_projection.py # Replay the occupancy feed into the read model
+│   ├── replay_dlq.py       # Replay dead-lettered events
+│   ├── demo_events.sh      # Show projection convergence, the queue and the trace
+│   ├── check_no_shared_db.py # CI guard: no cross-service imports or tables
+│   ├── ci_summary.py       # Markdown test/coverage summary for CI
 │   └── export_openapi.py   # Automated script to export OpenAPI JSON & YAML
-├── app/
-│   ├── __init__.py
-│   ├── app_factory.py      # Shared app builder: middleware, errors, lifespan, /health
-│   ├── main.py             # Monolith for local development & tests (both APIs + frontend)
-│   ├── microservices/
-│   │   ├── apartments.py   # apartments-service entrypoint (US1, US3)
-│   │   └── bookings.py     # bookings-service entrypoint (US2, US4)
-│   ├── config.py           # Application settings (DB path, metadata)
-│   ├── database.py         # SQLAlchemy engine, PRAGMA listeners, & get_db dependency
-│   ├── tracing.py          # Optional OpenTelemetry -> Jaeger wiring (off without OTEL endpoint)
-│   ├── models.py           # Database entities (Apartment, Booking, BookingStatus)
-│   ├── schemas.py          # Pydantic schemas with examples & error structures
-│   ├── services/
-│   │   ├── __init__.py
-│   │   ├── apartment_service.py # Apartment catalog rules & availability search
-│   │   └── booking_service.py # Overlap validation engine & booking lifecycle
-│   └── routers/
-│       ├── __init__.py
-│       ├── apartments.py   # /apartments REST endpoints (US1, US3)
-│       └── bookings.py     # /bookings REST endpoints (US2, US4)
+├── services/
+│   ├── apartments-service/
+│   │   ├── Dockerfile      # apartments-service image
+│   │   ├── requirements.txt
+│   │   ├── alembic.ini
+│   │   ├── migrations/     # own Alembic history (apartments.db)
+│   │   ├── apartments_service/
+│   │   │   ├── app_factory.py  # middleware, errors, lifespan, /health, /ready
+│   │   │   ├── main.py         # service entrypoint (US1, US3)
+│   │   │   ├── config.py       # APARTMENTS_* settings
+│   │   │   ├── database.py     # SQLite engine, PRAGMA listeners, get_db
+│   │   │   ├── models.py       # Apartment, BookingOccupancy, outbox, processed events
+│   │   │   ├── schemas.py      # Pydantic request/response models
+│   │   │   ├── clients.py      # bookings-service client + circuit breaker
+│   │   │   ├── services/       # catalog, search, soft-delete state machine
+│   │   │   ├── routers/        # /apartments plus private /internal
+│   │   │   └── events/         # bus, outbox relay, booking.* projection consumer
+│   │   └── tests/
+│   └── bookings-service/
+│       ├── Dockerfile
+│       ├── requirements.txt
+│       ├── alembic.ini
+│       ├── migrations/     # own Alembic history (bookings.db)
+│       ├── bookings_service/
+│       │   ├── app_factory.py
+│       │   ├── main.py         # service entrypoint (US2, US4)
+│       │   ├── config.py       # BOOKINGS_* settings
+│       │   ├── database.py
+│       │   ├── models.py       # Booking, IdempotencyKey, outbox, processed events
+│       │   ├── schemas.py
+│       │   ├── clients.py      # apartments-service client + circuit breaker
+│       │   ├── services/       # overlap engine, booking lifecycle
+│       │   ├── routers/        # /bookings plus private /internal
+│       │   └── events/         # bus, outbox relay, apartment.deleted consumer
+│       └── tests/
 └── tests/
     ├── __init__.py
-    ├── conftest.py         # In-memory SQLite fixtures with zero file pollution
-    ├── test_health.py      # Health check and root serving tests
-    ├── test_database.py    # Engine connection, PRAGMA, and settings tests
-    ├── test_models_schemas.py # Schema validation and ORM persistence tests
-    ├── test_apartment_schemas.py # US1 apartment input validation tests
-    ├── test_apartment_service.py # US1 apartment service and deletion policy tests
-    ├── test_apartments.py  # US1 apartment REST API tests
-    ├── test_search.py      # US3 availability search tests
-    ├── test_demo_script.py # End-to-end test running scripts/demo.sh
-    ├── test_bookings.py    # US2 booking lifecycle, pricing, and error handling tests
-    ├── test_overlap.py     # US4 comprehensive overlap collision tests
-    ├── test_web_ui.py      # Automated tests for HTML single-page app & static assets
-    ├── test_microservices.py # Service split, shared database, gateway & compose configuration
-    ├── test_openapi.py     # OpenAPI schema validation & documentation tests
-    └── test_tracing.py     # Optional Jaeger/OTel wiring: env gating & idempotent setup
+    ├── test_microservices.py  # Ownership, gateway, compose & event contract checks
+    ├── test_contract.py       # Frozen public contract (7 paths / 12 operations)
+    ├── test_demo_script.py    # End-to-end run of scripts/demo.sh
+    ├── test_migrate_split_db.py # Legacy DB split migration
+    ├── test_rebuild_projection.py # Projection rebuild reconciliation
+    ├── test_ci_summary.py     # CI report rendering
+    └── test_web_ui.py         # Static web UI & asset checks
 ```
 
 ---
@@ -363,7 +378,7 @@ For a fresh checkout, run the gateway, the web interface and both backend servic
    ```bash
    docker compose up --build -d
    ```
-   *Builds three images (backend, frontend, gateway) and starts four containers: `apartments-service` and `bookings-service` (same backend image, both on volume `apartment_data:/app/data`), `frontend`, and `gateway` on port `8000`. The gateway starts after the other three are healthy.*
+   *Builds four images (two services, frontend, gateway) and starts six containers: `apartments-service` and `bookings-service` (each with its own database volume), `frontend`, `gateway` on port `8000`, `rabbitmq`, and `jaeger`. Compose waits for the health checks before reporting the stack as ready.*
 
    > Switching from an older version that had a single `web` container? Run `docker compose down --remove-orphans` once first, so the old container releases port 8000.
 
@@ -375,17 +390,19 @@ For a fresh checkout, run the gateway, the web interface and both backend servic
 
    See which container handled each request: `docker compose logs -f gateway`
 
-3. **Run Automated Test Suite Inside Container:**
+3. **Run Automated Test Suites:**
    ```bash
-   docker compose exec apartments-service pytest
+   (cd services/apartments-service && ../../.venv/bin/python -m pytest)
+   (cd services/bookings-service && ../../.venv/bin/python -m pytest)
+   python -m pytest tests        # cross-service contract, demo and UI checks
    ```
-   *Executes the unit and integration tests inside the backend container. The web UI tests are skipped there (the frontend has its own container) and so are the demo-script tests (the slim image has no `curl`); all others pass. Run `pytest` on the host to include them.*
+   *Each service suite uses its own in-memory SQLite database and enforces an 80 % coverage gate. The cross-service suite runs the demo and ownership checks and does not need Docker.*
 
 4. **Stop the Application (Preserving Database Data):**
    ```bash
    docker compose down
    ```
-   *Stops all containers while keeping the database preserved in the named Docker volume `apartment_data`.*
+   *Stops all containers while keeping both databases preserved in the named volumes `apartments_data` and `bookings_data` (and RabbitMQ data in `rabbitmq_data`).*
 
 5. **Stop and Reset Database Volume (Fresh Clean State):**
    ```bash
@@ -396,7 +413,7 @@ For a fresh checkout, run the gateway, the web interface and both backend servic
 - **Instant Code Reflection:** `./app` is bind-mounted into both backend services and `./frontend/public` into the frontend container, so saved files are visible immediately.
 - **Auto-Reloading Backend:** both services run Uvicorn with `--reload` and restart on Python file changes.
 - **Frontend changes:** reload the browser page to see HTML, CSS or JavaScript changes.
-- **Browser Live Refresh (SSE):** only with the local development server (`uvicorn app.main:app --reload`, Section 9). The page checks `/dev/live-reload/ping` and enables automatic refresh only when it is available, so behind the gateway nothing reloads by itself.
+- **Browser Live Refresh (SSE):** only with the local development server (`python -m uvicorn scripts.dev_app:app --reload`, Section 9). The page checks `/dev/live-reload/ping` and enables automatic refresh only when it is available, so behind the gateway nothing reloads by itself.
 - **No-Cache Static Headers:** Static files and HTML responses include `Cache-Control: no-cache, no-store, must-revalidate` preventing stale browser caching on reload.
 
 ---
@@ -420,14 +437,14 @@ source .venv/bin/activate
 
 ### Step 3: Install Dependencies & Start the Server
 ```bash
-pip install -r requirements.txt
-uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+pip install -r services/apartments-service/requirements.txt -r services/bookings-service/requirements.txt
+python -m uvicorn scripts.dev_app:app --reload --host 127.0.0.1 --port 8000
 ```
 
 Once running:
 - **Web App:** [http://127.0.0.1:8000](http://127.0.0.1:8000)
 - **API Docs:** [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
-- **Database file:** Automatically created at `./data/apartments.db`.
+- **Database files:** automatically created at `services/apartments-service/data/apartments.db` and `services/bookings-service/data/bookings.db`.
 - **Live Updates:** Automatic SSE reload and no-cache headers operate out of the box when editing any files.
 
 ---
@@ -557,7 +574,7 @@ Verify the entire system with **one command** (from the project root, with depen
 ./scripts/demo.sh
 ```
 
-The script starts its own server on a free port with a **temporary database** (your `./data/apartments.db` is never touched), runs the full user journey, restarts the server to prove persistence, and cleans up afterwards. It takes a few seconds.
+The script starts its own server on a free port with **temporary databases** (the files under `services/*/data/` are never touched), runs the full user journey, restarts the server to prove persistence, and cleans up afterwards. It takes a few seconds.
 
 | Step | What is checked |
 | :--- | :--- |
@@ -594,7 +611,7 @@ If you prefer to execute commands one by one to inspect the requests and respons
 > [!TIP]
 > The commands below use standard bash variables (`APT_ID` and `BOOKING_ID`) so you can copy and paste them directly into your terminal in order!
 >
-> Run the steps **in order on an empty database** (`rm -f data/apartments.db` before starting the server). The example dates are in November 2027; if they are already in the past, replace them with future dates — bookings that have already ended no longer count as active.
+> Run the steps **in order on empty databases** (`rm -f services/apartments-service/data/apartments.db services/bookings-service/data/bookings.db` before starting the server). The example dates are in November 2027; if they are already in the past, replace them with future dates — bookings that have already ended no longer count as active.
 
 #### Step 1: Verify the API is Alive
 Check that the service is running:
@@ -812,7 +829,7 @@ curl -s -i -X DELETE "http://127.0.0.1:8000/apartments/${APT_ID}"
 
 The application guarantees that all catalog listings and reservations survive application restarts and container rebuilds.
 
-### Scenario A: Docker Named Volume Persistence (`apartment_data`)
+### Scenario A: Docker Named Volume Persistence (`apartments_data`, `bookings_data`)
 
 1. Start the Docker containers:
    ```bash
@@ -836,7 +853,7 @@ The application guarantees that all catalog listings and reservations survive ap
    ```bash
    curl -s http://localhost:8000/apartments
    ```
-   **Result:** The listing created before container destruction is still fully present. The named volume `apartment_data`, shared by `apartments-service` and `bookings-service`, retained `/app/data/apartments.db`.
+   **Result:** The listing created before container destruction is still fully present. The named volume `apartments_data` retained `/app/data/apartments.db`; `bookings_data` independently retains `/app/data/bookings.db`.
 
 ---
 
@@ -847,13 +864,13 @@ The application guarantees that all catalog listings and reservations survive ap
    curl -s -X GET http://127.0.0.1:8000/bookings
    ```
 2. Stop the local Uvicorn server by pressing `Ctrl + C`.
-3. Check the persistent SQLite file on disk:
+3. Check the persistent SQLite files on disk:
    ```bash
-   ls -lh data/apartments.db
+   ls -lh services/apartments-service/data/apartments.db services/bookings-service/data/bookings.db
    ```
-4. Restart Uvicorn:
+4. Restart the local server:
    ```bash
-   uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+   python -m uvicorn scripts.dev_app:app --reload --host 127.0.0.1 --port 8000
    ```
 5. Query the bookings list again:
    ```bash
@@ -869,39 +886,40 @@ The test suite contains **170+ automated tests** covering schemas, services, ove
 
 ### Run Tests Locally (Host Machine):
 ```bash
-pytest -v
+(cd services/apartments-service && ../../.venv/bin/python -m pytest -v)
+(cd services/bookings-service && ../../.venv/bin/python -m pytest -v)
+python -m pytest tests -v          # cross-service contract + demo + UI checks
 ```
 
 ### Run Tests with Full Coverage Report:
 ```bash
-pytest --cov=app --cov-report=term-missing
-```
-
-### Run Tests Inside Docker Container:
-```bash
-docker compose exec apartments-service pytest
+(cd services/apartments-service && ../../.venv/bin/python -m pytest --cov=apartments_service)
+(cd services/bookings-service && ../../.venv/bin/python -m pytest --cov=bookings_service)
 ```
 
 ### Test Suite Highlights:
-- **All tests passing** with **~91% line & branch coverage** (CI fails below 80%, see [Section 17](#17-continuous-integration-github-actions--gitlab-ci)).
-- **In-Memory SQLite Isolation:** Test database uses `StaticPool` in memory; running `pytest` will **never touch or pollute** `./data/apartments.db`.
+- **All tests passing**; each service enforces an independent **80 % coverage gate** (see [Section 17](#17-continuous-integration-github-actions--gitlab-ci)).
+- **In-Memory SQLite Isolation:** each service suite uses `StaticPool` in memory; running `pytest` will **never touch or pollute** the files under `services/*/data/`.
 - **Comprehensive Scenarios:** Covers valid workflows, edge cases, negative numbers, extreme date windows, same-day turnover, self-collision exclusion on edits, and full web UI form elements.
 
 ---
 
 ## 15. Database Management & Reset
 
-### Reset Local Database:
+### Reset Local Databases:
 ```bash
-rm data/apartments.db
+rm -f services/apartments-service/data/apartments.db \
+      services/bookings-service/data/bookings.db
+(cd services/apartments-service && ../../.venv/bin/python -m alembic upgrade head)
+(cd services/bookings-service && ../../.venv/bin/python -m alembic upgrade head)
 ```
-The next time Uvicorn starts, an empty database will be recreated automatically.
+The next time the server starts, both schemas exist and are empty.
 
-### Reset Docker Compose Persistent Volume:
+### Reset Docker Compose Persistent Data:
 ```bash
 docker compose down -v
 ```
-Removes all containers, internal networks, and the `apartment_data` persistent volume.
+Removes all containers, internal networks, both database volumes (`apartments_data`, `bookings_data`) and the broker volume (`rabbitmq_data`). The containers run `alembic upgrade head` on start, so the next `docker compose up` recreates empty schemas.
 
 ---
 
@@ -912,11 +930,11 @@ Removes all containers, internal networks, and the `apartment_data` persistent v
 | **Web Application with Forms for Existing Workflows** | Single-page responsive web app at `/` with forms for searching, booking, adding/editing apartments, and modifying/cancelling reservations ([Section 10](#10--interactive-web-application-forms--workflows)). | Open [http://localhost:8000](http://localhost:8000) in browser; run `tests/test_web_ui.py`. | ✅ |
 | **Resource-Oriented REST API** | Semantic URLs (`/apartments`, `/bookings`), standard HTTP methods (`GET`, `POST`, `PUT`, `DELETE`), clean JSON bodies, standard status codes (`200`, `201`, `204`, `400`, `404`, `409`, `422`) ([Section 11](#11--resource-oriented-rest-api--openapi-specification)). | Read Section 11; explore `/docs`. | ✅ |
 | **Documented OpenAPI Specification** | Enriched OpenAPI 3.1 documentation with parameters, realistic examples, and error schemas (`400`, `404`, `409`, `422`). Exported to `docs/openapi.json` and `docs/openapi.yaml`. | Open [http://localhost:8000/docs](http://localhost:8000/docs); run `tests/test_openapi.py`. | ✅ |
-| **Unit & Integration Tests for Key Rules** | 170+ automated tests (~91% line & branch coverage) testing date math, overlap formulas, cancellation release, deletion protection, and web UI. | Run `pytest -v` or `docker compose exec apartments-service pytest`. | ✅ |
-| **Persistent Docker Volumes for Databases** | Docker Compose configured with named volume `apartment_data:/app/data` backing SQLite ([Section 8](#8--docker-quickstart-fresh-checkout-commands), [Section 13](#13-verifying-persistent-storage-across-restarts--docker-volumes)). | Run `docker compose down` then `docker compose up -d` and inspect data. | ✅ |
+| **Unit & Integration Tests for Key Rules** | Per-service suites plus cross-service contract tests covering date math, overlap formulas, cancellation release, delete safety, idempotency, events and web UI. | Run the three commands in [Section 14](#14-testing). | ✅ |
+| **Persistent Docker Volumes for Databases** | Docker Compose configured with one named volume per service (`apartments_data`, `bookings_data`) backing two independent SQLite files ([Section 8](#8--docker-quickstart-fresh-checkout-commands), [Section 13](#13-verifying-persistent-storage-across-restarts--docker-volumes)). | Run `docker compose down` then `docker compose up -d` and inspect data. | ✅ |
 | **Verified Workflows Started with Docker Compose** | Multi-platform container based on `python:3.12-slim` with automated healthcheck and complete workflow support. | Run `docker compose up --build -d` and try web app or curl. | ✅ |
 | **Documented Exact Commands & Web Address** | Exact commands to start, stop, and test from a fresh checkout documented alongside web address `http://localhost:8000` ([Section 8](#8--docker-quickstart-fresh-checkout-commands)). | Follow Section 8 from a clean shell. | ✅ |
-| **Gateway, Separate Frontend & Backend Split** | nginx gateway as the single entry point; frontend in its own container; `apartments-service` and `bookings-service` in separate containers sharing one database ([Section 6](#6-architecture--database-persistence)). | `docker compose ps` (4 containers, only gateway published); `docker compose logs gateway`; `tests/test_microservices.py`. | ✅ |
+| **Gateway, Separate Frontend & Backend Split** | nginx gateway as the single entry point; frontend in its own container; `apartments-service` and `bookings-service` independently deployable, each owning its database and migrating it with Alembic ([Section 6](#6-architecture--database-persistence)). | `docker compose ps` (only gateway on port 8000); `docker compose logs gateway`; `python scripts/check_no_shared_db.py`; `tests/test_microservices.py`. | ✅ |
 
 ---
 
@@ -926,7 +944,7 @@ Every push and every pull request (merge request on GitLab) runs two workflows a
 
 | Workflow | File | What it checks | Fails when |
 | :--- | :--- | :--- | :--- |
-| **Build & Unit Tests** | [`.github/workflows/tests.yml`](.github/workflows/tests.yml) | Installs dependencies, checks the app and its API schema load, runs the full test suite; builds the **Docker image**, runs the tests **inside the image**, starts a container and calls `/health`; starts the **whole Compose stack** and runs `scripts/demo.sh` **through the gateway**, then restarts it to check the shared volume | Any test fails, an image does not build, a container is not healthy, or a demo step fails through the gateway |
+| **Build & Tests** | [`.github/workflows/tests.yml`](.github/workflows/tests.yml) | Runs each service suite in a matrix, the cross-service contract suite and `check_no_shared_db.py`; builds **all four images** and smoke-tests each service container; starts the **whole Compose stack**, runs `scripts/demo.sh` **through the gateway**, then restarts it to check both database volumes | Any test fails, an image does not build, a container is not healthy, or a demo step fails through the gateway |
 | **Coverage Gate** | [`.github/workflows/coverage.yml`](.github/workflows/coverage.yml) | Runs the tests with coverage measurement (line + branch) | Coverage of `app/` drops below **80 %** (currently ~91 %) |
 
 ### Where to see the results
@@ -937,9 +955,10 @@ Every push and every pull request (merge request on GitLab) runs two workflows a
 ### Run the same checks locally
 ```bash
 source .venv/bin/activate
-python -m pytest --no-cov                         # Workflow 1: unit tests
-python -m pytest --cov=app --cov-fail-under=80    # Workflow 2: coverage gate
-docker build -t apartment-booking:ci . && docker run --rm apartment-booking:ci python -m pytest --no-cov   # tests inside the image
+python -m pytest tests --no-cov                   # cross-service contract + demo + UI
+(cd services/apartments-service && python -m pytest --cov=apartments_service --cov-fail-under=80)
+(cd services/bookings-service && python -m pytest --cov=bookings_service --cov-fail-under=80)
+docker build -f services/bookings-service/Dockerfile -t apartment-booking-bookings:ci .   # image build check
 ```
 
 ### Demonstrating a failing run

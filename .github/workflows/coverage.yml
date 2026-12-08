@@ -1,4 +1,4 @@
-# Workflow 2: additional check — test coverage must stay above a minimum.
+# Workflow 2: each service must keep its own coverage at or above the minimum.
 name: Coverage Gate
 
 on:
@@ -18,9 +18,17 @@ env:
 
 jobs:
   coverage:
-    name: Coverage (minimum 80 %)
+    name: Coverage (${{ matrix.service }} >= ${{ env.COVERAGE_MIN }} %)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: apartments-service
+            package: apartments_service
+          - service: bookings-service
+            package: bookings_service
     steps:
       - name: Check out code
         uses: actions/checkout@v4
@@ -30,31 +38,41 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+          cache-dependency-path: services/${{ matrix.service }}/requirements.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r services/${{ matrix.service }}/requirements.txt
 
-      # Failing tests are reported by the "Build & Unit Tests" workflow; this workflow only judges coverage.
+      # Failing tests are reported by the "Build & Tests" workflow; this job judges coverage.
       - name: Measure coverage
+        working-directory: services/${{ matrix.service }}
         run: |
+          mkdir -p reports
           python -m pytest -q \
-            --cov=app --cov-report=term-missing \
-            --cov-report=xml:reports/coverage.xml --cov-report=html:reports/coverage-html \
-            || echo "::warning::Some tests failed (see the Build & Unit Tests workflow); coverage is still measured."
+            --cov="${{ matrix.package }}" \
+            --cov-report=term-missing \
+            --cov-report=xml:reports/coverage.xml \
+            --cov-report=html:reports/coverage-html \
+            --cov-fail-under="$COVERAGE_MIN" \
+            || echo "::warning::Some tests failed (see the Build & Tests workflow); coverage is still measured."
 
-      - name: Check coverage minimum (${{ env.COVERAGE_MIN }} %)
+      - name: Check coverage minimum
+        working-directory: services/${{ matrix.service }}
         run: python -m coverage report --fail-under="$COVERAGE_MIN" --format=total
 
       - name: Show coverage
         if: always()
-        run: python scripts/ci_summary.py --coverage reports/coverage.xml --threshold "$COVERAGE_MIN" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          python scripts/ci_summary.py \
+            --coverage "services/${{ matrix.service }}/reports/coverage.xml" \
+            --threshold "$COVERAGE_MIN" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload coverage report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: coverage-report
-          path: reports/
+          name: coverage-${{ matrix.service }}
+          path: services/${{ matrix.service }}/reports/
           if-no-files-found: warn

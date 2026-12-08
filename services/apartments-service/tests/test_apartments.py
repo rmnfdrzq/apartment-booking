@@ -216,7 +216,7 @@ def test_delete_apartment_with_finished_booking_returns_204(
     assert apartment["id"] in bookings_client.purged
 
 
-def test_delete_apartment_fails_closed_when_bookings_service_is_down(
+def test_delete_apartment_stays_deleting_when_bookings_service_is_down(
     client: TestClient, bookings_client: Any
 ) -> None:
     apartment = create(client)
@@ -225,7 +225,30 @@ def test_delete_apartment_fails_closed_when_bookings_service_is_down(
     response = client.delete(f"/apartments/{apartment['id']}")
 
     assert response.status_code == 503
-    assert client.get(f"/apartments/{apartment['id']}").status_code == 200
+    assert response.headers["Retry-After"] == "5"
+    # The row stays DELETING: hidden from public reads, but the retry resumes.
+    assert client.get(f"/apartments/{apartment['id']}").status_code == 404
+    assert client.get("/apartments").json() == []
+
+    bookings_client.unavailable = False
+    assert client.delete(f"/apartments/{apartment['id']}").status_code == 204
+    assert client.get(f"/apartments/{apartment['id']}").status_code == 404
+
+
+def test_deleting_apartment_refuses_new_bookings_and_shows_404(
+    client: TestClient, bookings_client: Any
+) -> None:
+    apartment = create(client)
+    bookings_client.unavailable = True
+    assert client.delete(f"/apartments/{apartment['id']}").status_code == 503
+
+    quote = client.get(
+        f"/internal/apartments/{apartment['id']}/quote",
+        headers={"X-Internal-Token": "test-internal-token"},
+    )
+
+    assert quote.status_code == 404
+    assert client.get(f"/apartments/{apartment['id']}").status_code == 404
 
 
 # --- documentation -----------------------------------------------------------

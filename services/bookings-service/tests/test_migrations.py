@@ -44,6 +44,7 @@ def test_alembic_upgrade_creates_only_this_service_schema(tmp_path: Path) -> Non
         "bookings",
         "booking_outbox_events",
         "processed_events",
+        "idempotency_keys",
         "alembic_version",
     } <= tables
     assert "apartments" not in tables

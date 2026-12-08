@@ -82,3 +82,25 @@ def test_invalid_event_is_rejected_before_it_reaches_the_projection() -> None:
 
     with pytest.raises(EventValidationError):
         validate_event(event)
+
+
+def test_prune_processed_removes_only_old_ids(session_factory: sessionmaker[Session]) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    handler = consumer(session_factory)
+    fresh = build_event("booking.created", "fresh-booking", 1, {**data(), "booking_id": "fresh-booking"})
+    old = build_event("booking.created", "old-booking", 1, {**data(), "booking_id": "old-booking"})
+    handler.apply(fresh)
+    handler.apply(old)
+
+    with session_factory() as db:
+        row = db.get(ProcessedEvent, old["event_id"])
+        assert row is not None
+        row.processed_at = datetime.now(timezone.utc) - timedelta(days=60)
+        db.commit()
+
+    assert handler.prune_processed() == 1
+
+    with session_factory() as db:
+        assert db.get(ProcessedEvent, old["event_id"]) is None
+        assert db.get(ProcessedEvent, fresh["event_id"]) is not None
