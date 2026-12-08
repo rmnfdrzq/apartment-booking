@@ -5,6 +5,7 @@ directory and releases database connections on shutdown.
 """
 
 import asyncio
+import logging
 import math
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
@@ -19,6 +20,8 @@ from fastapi.responses import JSONResponse
 from apartments_service.config import get_settings
 from apartments_service.database import engine
 from apartments_service.tracing import setup_tracing
+
+logger = logging.getLogger(__name__)
 
 settings = get_settings()
 
@@ -49,10 +52,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, Any]:
         yield
     finally:
         stop.set()
-        for task in tasks:
-            task.cancel()
         if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+            try:
+                await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=10.0)
+            except asyncio.TimeoutError:
+                logger.warning("Shutdown timed out, forcing cancellation of background tasks.")
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
         engine.dispose()
 
 

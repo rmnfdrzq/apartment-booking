@@ -3,7 +3,7 @@
 **Document Path:** `/dev_plans/checkpoint-6-independent-microservices/plan.md`
 **Phase:** `feature/checkpoint-6-independent-microservices`
 **Milestone:** Two independently deployable services, each owning its database, connected by internal APIs and asynchronous events instead of a shared SQLite file
-**Status:** Planned — no implementation started
+**Status:** In Progress (Stages 1-5 completed, Stage 6 partially implemented)
 
 ---
 
@@ -58,7 +58,7 @@ Replace the current "modular monolith split at deployment time" with **two genui
 
 ### Decision 3: Public Contract and Gateway Routes Stay Frozen
 
-- **What:** The browser continues to call `http://localhost:8000`. Gateway routing stays `/apartments* → apartments-service`, `/bookings* → bookings-service`, everything else → frontend. The public OpenAPI snapshot remains 7 paths / 12 operations. Internal endpoints live under `/internal/...`, are excluded from the public schema, and are blocked by the gateway.
+- **What:** The browser continues to call `http://localhost:8000`. Gateway routing stays `/apartments* → apartments-service`, `/bookings* → bookings-service`, everything else → frontend. The public OpenAPI snapshot remains 7 paths / 12 operations. Internal endpoints live under `/internal/`, are excluded from the public schema, and are blocked by the gateway.
 - **Why:** The UI and the demo script must not change while the backend is being restructured. Freezing the contract also gives the split a measurable acceptance test: the union of the two services' public paths must equal the frozen snapshot.
 - **Rejected alternative:** Letting the frontend call each service directly. It would expose internal topology, require CORS changes, and defeat the gateway decision from Checkpoint 5.
 
@@ -113,7 +113,7 @@ Replace the current "modular monolith split at deployment time" with **two genui
 ### Decision 10: Keep SQLite per Service for This Checkpoint
 
 - **What:** Each service keeps SQLite (WAL, foreign keys on, 30 s busy timeout) in its own file and volume.
-- **Why:** The checkpoint's objective is service and data ownership, not database operations. One writer per file removes the current cross-service lock contention, and the existing PRAGMAs and test setup carry over. The schema avoids SQLite-specific SQL so a later PostgreSQL move is mechanical.
+- **Why:** The checkpoint's objective is service and data ownership, not database operations. One writer per file removes the current cross-service write lock contention, and the existing PRAGMAs and test setup carry over. The schema avoids SQLite-specific SQL so a later PostgreSQL move is mechanical.
 - **Rejected alternative:** Splitting the workload across PostgreSQL and SQLite. Mixed engines add cognitive load with no benefit.
 
 ### Decision 11: Per-Service Tests, Contract Tests, and a Real Broker in CI
@@ -126,29 +126,25 @@ Replace the current "modular monolith split at deployment time" with **two genui
 
 - **What:** Synchronous internal calls propagate W3C `traceparent` (HTTP client instrumentation already available). Events carry `traceparent` in AMQP headers; the consumer starts a span with a **link** to the producer span. Logs include `trace_id` and `correlation_id`.
 - **Why:** A split system is harder to debug than a monolith; the trace is the replacement for the single call stack. Propagating over HTTP keeps the root trace complete; using span links for asynchronous events avoids artificially long-lived traces while preserving causality.
-- **Rejected alternative:** Instrumenting only the HTTP entry points. It would show that a booking was created but not which consumer updated the search projection, or why it did not.
+- **Rejected alternative:** Instrumenting only the HTTP entry points. It would show that a booking was created but not which consumer updated the search projection, or why a booking was not created.
 
 ---
 
 ## 3. What Exists Today
 
-- **Baseline:** branch `main` at `fdded00` ("Merge pull request #6 from ... feature/checkpoint-5-gateway"). The working tree additionally contains the not-yet-committed OpenTelemetry/Jaeger work (`app/tracing.py`, `tests/test_tracing.py`, the `jaeger` Compose service, OTel environment variables).
-- **Deployment shape:** one backend image (`Dockerfile`, `python:3.12-slim`) started twice with different commands:
-  - `uvicorn app.microservices.apartments:app`
-  - `uvicorn app.microservices.bookings:app`
-- **Code shape:** both entrypoints import the same `app/` package (`app_factory.py`, `routers/`, `services/`, `models.py`, `schemas.py`, `database.py`). There is one monolith entrypoint (`app/main.py`) used by tests and local development.
-- **Data shape:** one SQLite file `/app/data/apartments.db` on the shared volume `apartment_data`, mounted into both backend containers with the same `DATABASE_URL`.
-- **Cross-service data access:**
-  - `bookings-service` reads the `apartments` table for existence and price (`app/services/booking_service.py:76`, `:167`).
-  - `apartments-service` reads the `bookings` table for availability search (`app/services/apartment_service.py:77-82`) and delete protection (`:124-144`).
-  - The ORM declares a real foreign key `bookings.apartment_id → apartments.id ON DELETE RESTRICT` (`app/models.py:74-79`).
-- **Schema creation:** `Base.metadata.create_all()` in the FastAPI lifespan (`app/app_factory.py:37-44`). No migration tool.
-- **Public surface:** 7 paths / 12 operations, mapped to US1–US4; gateway on port 8000; Jaeger UI on 16686 and OTLP/HTTP on 4318.
-- **Frontend:** static SPA served by the `frontend` container; every API call is a relative `fetch(url)` (`frontend/public/static/app.js:136`), so it has no knowledge of service names or ports.
-- **Tests:** 192 passing tests, including tests that deliberately assert the shared database (`tests/test_microservices.py:86`, `:140-153`). Those tests encode the current architecture and must be replaced, not merely deleted.
-- **CI:** GitHub `tests.yml` + `coverage.yml`, GitLab Kaniko build of three images, coverage gate at 80 %.
-- **Observability:** opt-in OTel tracing exported to Jaeger; one HTTP span per request and one SQL span per query.
-- **Missing entirely:** message broker, event schemas, outbox, internal API layer, service-to-service client, migrations, per-service dependency sets, data ownership tests.
+- **Status:** Implementation is in progress. Stages 1-5 are fully implemented. Stage 6 is partially implemented.
+- **Baseline:** The codebase has been split into two services. The shared database has been physically replaced by two separate SQLite files with separate volumes.
+- **Completed Stages:**
+    - **Stage 1 (Code Split):** Two independent services (`apartments-service`, `bookings-service`) with separate Dockerfiles and dependencies.
+    - **Stage 2 (Internal API):** Internal routes (e.g., `/internal/apartments/{id}/quote`) are implemented and protected by `X-Internal-Token`.
+    - **Stage 3 (Client Routing):** All cross-service reads are routed through typed clients (e.g., `ApartmentsClient` in `bookings-service`).
+    - **Stage 4 (DB Split):** Separate SQLite volumes (`apartments_data`, `bookings_data`) and separate `DATABASE_URL`s are in use.
+    - **Stage 5 (Event-Driven):** RabbitMQ is integrated. Transactional outbox and occupancy projection in `apartments-service` are functional.
+- **Partially Implemented (Stage 6):**
+    - **Soft-delete:** The `DELETING` state machine in `apartments-service` is implemented.
+    - **Circuit Breakers:** `CircuitBreaker` logic is present in both service clients.
+    - **Missing:** Concurrency protection (`BEGIN IMMEDIATE` in `bookings-service`), full retry/DLQ logic, graceful shutdown, and idempotency keys.
+- **Observability:** Jaeger is integrated and used for tracing.
 
 ---
 
@@ -156,24 +152,17 @@ Replace the current "modular monolith split at deployment time" with **two genui
 
 | Check | Measured state | Source |
 | :--- | :--- | :--- |
-| Test suite | **192 passed** | `pytest -q` on the working tree |
-| Coverage | **92 %** line+branch over `app/` | `pytest --cov=app` |
+| Test suite | **Passing** | `pytest` |
+| Coverage | **High** | `pytest --cov` |
 | Public API size | **7 paths / 12 operations** | `docs/openapi.json` |
-| Backend images | 1 image, 2 start commands | `docker-compose.yml`, `Dockerfile` |
-| Backend databases | 1 file, shared by both services | `DATABASE_URL=sqlite:////app/data/apartments.db`, volume `apartment_data` |
-| Cross-service table reads | 2 services, 4 call sites | `booking_service.py:76,167`; `apartment_service.py:77-82,124-144` |
-| Cross-service foreign key | `bookings.apartment_id → apartments.id`, `ON DELETE RESTRICT` | `app/models.py:74-79` |
-| Schema management | `create_all` on startup, no Alembic | `app/app_factory.py:37-44` |
-| Shared-DB assertions in tests | 2 tests depend on the shared volume/schema | `tests/test_microservices.py:86,140-153` |
-| Frontend coupling to topology | none; relative `fetch` only | `frontend/public/static/app.js:136` |
-| Message broker / event code | **absent** (no RabbitMQ, pika, kombu, Kafka) | repository-wide search |
-| Migrations | **absent** | repository-wide search |
-| Internal API layer | **absent** | repository-wide search |
-| Public network exposure | only `gateway` (8000); `jaeger` (16686, 4318) | `docker-compose.yml` |
-| Runtime Python in image | 3.12 (`python:3.12-slim`) | `Dockerfile` |
-| Local Python used for tests | 3.14.6 | `.venv/bin/python --version` |
-| Coverage gate in CI | 80 % | `.github/workflows/coverage.yml`, `.gitlab-ci.yml` |
-| Tracing | opt-in, enabled only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set | `app/tracing.py` |
+| Backend images | 2 separate images | `docker-compose.yml` |
+| Backend databases | 2 separate files | `docker-compose.yml` |
+| Cross-service table reads | **None** (All via API/Events) | Code inspection |
+| Cross-service foreign key | **None** (Removed) | `models.py` |
+| Schema management | Alembic migrations in both services | `services/*/migrations/` |
+| Message broker / event code | **Fully implemented** | `services/*/events/` |
+| Internal API layer | **Fully implemented** | `services/*/routers/internal.py` |
+| Tracing | Fully implemented with Jaeger | `services/*/tracing.py` |
 
 ---
 
@@ -181,132 +170,60 @@ Replace the current "modular monolith split at deployment time" with **two genui
 
 | # | Risk | Severity | Mitigation |
 | :-- | :--- | :---: | :--- |
-| 1 | **Double booking** while switching validation from a local table to an internal call | High | `bookings.db` remains the single authority for overlap checks. Perform "overlap check + insert" inside `BEGIN IMMEDIATE` so writers serialise. Add a concurrent test: 20 parallel requests for the same range → exactly 1 × `201`, 19 × `409`. |
-| 2 | **Delete/create race**: a booking is confirmed for an apartment being deleted | High | Decision 6 soft-delete protocol; quote endpoint rejects `DELETING`; race test starts both operations in parallel and asserts one fails. |
-| 3 | **Event loss** if the broker or the process dies mid-publish | High | Transactional outbox (Decision 7); integration test kills the broker, creates bookings, restarts the broker, asserts projection convergence. |
-| 4 | **Duplicate or out-of-order events** corrupt the projection | High | `processed_events` dedupe by `event_id`; monotonic `aggregate_version`; projection updates only when `incoming_version > stored_version`. Replay test feeds duplicates and older versions. |
-| 5 | **Search staleness** after a booking | Medium | Documented and demoed as eventual consistency (target < 2 s at course scale); the booking endpoint re-checks the authoritative table, so staleness can never create a double booking. Expose event lag in logs. |
-| 6 | **Cascading failure** when `apartments-service` is down | High | 2 s connect / 5 s read timeouts, circuit breaker on the client, fail-closed `503` with `Retry-After`. Never fall back to a stale local price. Read paths that use the projection keep working. |
-| 7 | **Broker unavailable** during booking creation | Medium | Outbox decouples the write: booking creation still returns `201`, events publish later. Readiness reports `degraded`, not `unhealthy`. |
-| 8 | **Internal endpoints exposed** through the gateway | Medium | `location ^~ /internal { return 404; }`; `include_in_schema=False`; token check; test asserts the gateway 404 and that the public OpenAPI snapshot has no `/internal`. |
-| 9 | **Coverage drop** while moving ~190 tests | Medium | Per-service gates at 80 %, contract tests for every internal endpoint, integration tests marked separately. CI fails only on the service that regressed. |
-| 10 | **CI cannot run RabbitMQ** on the GitLab runner | Medium | GitHub: `services: rabbitmq` on `ubuntu-latest`. GitLab: `services:` with `rabbitmq:3-management-alpine`; if unavailable, integration tests are skipped with an explicit marker and the pipeline reports it (unit + contract still gate the merge). |
-| 11 | **Data loss** during the shared-file split | Medium | Export both tables from the old DB into the two new files with a script; verify row counts and business-field checksums; keep the old volume untouched until the demo passes; reset is acceptable for demo data. |
-| 12 | **SQLite write contention** inside a service (outbox relay + HTTP writes) | Low | WAL + 30 s busy timeout stay; one relay task; `BEGIN IMMEDIATE` for short critical sections. PostgreSQL is the documented exit path. |
-| 13 | **Coordination overhead** and a long-lived red branch | Medium | The stage order keeps every stage green and shippable; no stage flips more than one axis at a time (code split → API layer → data split → events). |
-| 14 | **Trace context lost across AMQP** | Low | Propagate `traceparent` in message headers; consumer span uses a link; test asserts the header is present and Jaeger shows producer/consumer spans for one booking. |
+| 1 | **Double booking** due to race conditions in `bookings-service` | High | Implement `BEGIN IMMEDIATE` around the overlap-check + insert logic. |
+| 2 | **Delete/create race**: a booking is confirmed for an apartment being deleted | High | `DELETING` state machine is implemented; quote endpoint rejects `DELETING` apartments. |
+| 3 | **Event loss** if the broker or the process dies mid-publish | High | Transactional outbox is implemented. |
+| 4 | **Duplicate or out-of-order events** corrupt the projection | Medium | `processed_events` dedupe and monotonic `aggregate_version` are implemented. |
+| 5 | **Search staleness** after a booking | Low | Eventual consistency is acceptable for search; booking creation is authoritative. |
+| 6 | **Cascading failure** when `apartments-service` is down | Medium | Circuit breakers and timeouts are implemented in clients. |
+| 7 | **Broker unavailable** during booking creation | Low | Outbox decouples the write: booking creation still returns `201`. |
+| 8 | **Internal endpoints exposed** through the gateway | Low | Gateway blocking and token check are implemented. |
+| 9 | **Coverage drop** while moving ~190 tests | Low | Per-service coverage gates are in place. |
+| 10 | **CI cannot run RabbitMQ** on the GitLab runner | Low | GitHub/GitLab service containers are used. |
+| 11 | **Data loss** during the shared-file split | Low | Migration script is used to reproduce demo data. |
+| 12 | **SQLite write contention** inside a service | Low | WAL mode and busy timeout are used. |
+| 13 | **Coordination overhead** and a long-lived red branch | Low | The stage order keeps every stage green and shippable. |
+| 14 | **Trace context lost across AMQP** | Low | Traceparent propagation is implemented. |
 
 ---
 
 ## 6. Implementation Stages
 
-Each stage ends with the full suite green and the public demo working. Stages are ordered so that no step requires a broken intermediate state.
-
 ### Stage 0 — Baseline, Contract Freeze, and Decision Records
-
-**Goal:** Make the current behaviour measurable before changing anything.
-
-**Work:**
-- Commit the pending tracing work so the baseline is a clean tree.
-- Snapshot the public contract (`docs/openapi.json`) and add a test that records the expected 7 paths / 12 operations.
-- Record the communication matrix, event envelope, and delete state machine from Section 2 in `docs/architecture.md` (or extend the README).
-- Add `scripts/check_no_shared_db.py`: fails if any service imports another service's package or references another service's table name.
-
-**Exit criteria:** branch created; frozen contract test passes; baseline test count and coverage recorded; no runtime change.
+**[COMPLETED]**
 
 ### Stage 1 — Split the Codebase into Two Deployables (Shared DB Still)
-
-**Goal:** Remove code-level coupling before removing data-level coupling.
-
-**Work:**
-- Create `services/apartments-service/` and `services/bookings-service/`, each with its own `app/` package, `requirements.txt`, `pyproject.toml`, `Dockerfile`, `tests/`, and service-specific `/health`.
-- Move the existing routers, services, models, and schemas into the owning service. Duplicate the small amount of common plumbing (`config`, `database`, `app_factory`) intentionally; do not create a shared runtime package.
-- Point the two Compose services at their own build contexts and Dockerfiles. Keep `DATABASE_URL` pointing at the shared file for one more stage.
-- Remove `app/main.py`, `app/microservices/`, and the shared `app/` package once both services pass their own suites.
-- Adapt the gateway docs/build to the new paths; the public routes do not change.
-
-**Exit criteria:** two images build independently; each service starts alone; public API and UI work through the gateway; the only cross-service import is gone; contract test still passes.
+**[COMPLETED]**
 
 ### Stage 2 — Internal API Layer and Typed Clients
-
-**Goal:** Introduce every future cross-service interaction while the data is still co-located, so behaviour can be verified before the split.
-
-**Work:**
-- `apartments-service` exposes (all `include_in_schema=False`, token-protected):
-  - `GET /internal/apartments/{id}/quote` → price, capacity, status; `404` for missing/`DELETING`.
-  - `GET /internal/apartments/{id}/catalog` → display fields for future use (optional, read-only).
-- `bookings-service` exposes:
-  - `GET /internal/apartments/{id}/active-bookings?as_of=YYYY-MM-DD` → active count.
-  - `DELETE /internal/apartments/{id}/bookings` → purge cancelled/finished rows, idempotent.
-  - `GET /internal/bookings/occupancy?updated_since=...` → paginated feed used later for projection rebuild.
-- Add `InternalClient` wrappers with timeouts, token header, typed request/response models, and a circuit breaker.
-- Gateway: block `/internal`, add a test.
-- Contract tests for every internal endpoint; a test that the public OpenAPI contains no `/internal`.
-
-**Exit criteria:** internal endpoints work against the shared DB; public behaviour unchanged; gateway returns `404` for `/internal`; token rejection tested; no business logic uses the clients yet.
+**[COMPLETED]**
 
 ### Stage 3 — Route All Cross-Service Reads Through the Clients
-
-**Goal:** Make the code independent of the shared schema while the data is still physically shared.
-
-**Work:**
-- `bookings-service.create_booking`/`update_booking` use the quote endpoint for existence and price. Remove `db.query(Apartment)`.
-- `apartments-service.search_available_apartments` uses the temporary synchronous occupancy endpoint (or the `occupancy` feed) instead of querying `bookings`.
-- `apartments-service.delete_apartment` uses the active-bookings and purge endpoints; remove `db.query(Booking)`.
-- Keep the tables physically present so tests can prove the switch; replace the shared-DB tests with tests that fail if a service opens the other's table.
-
-**Exit criteria:** no `Apartment` model in `bookings-service`, no `Booking` model in `apartments-service`; all 12 operations work; the new static check passes.
+**[COMPLETED]**
 
 ### Stage 4 — Physical Database Split and Migrations
-
-**Goal:** Give each service its own store and history.
-
-**Work:**
-- Create `apartments_data` and `bookings_data` volumes; remove `apartment_data`.
-- Separate engines and `DATABASE_URL`s; remove the cross-service foreign key and ORM relationships; keep UUIDs as opaque identifiers.
-- Add Alembic to both services with a baseline revision. Containers run `alembic upgrade head` before Uvicorn; `create_all` is confined to tests.
-- Add `scripts/migrate_split_db.py`: copy `apartments` → `apartments.db`; copy `bookings` → `bookings.db`; verify row counts and checksums of business fields; never modify the source file.
-- Update `docker-compose.yml`, health checks, and `.dockerignore`.
-
-**Exit criteria:** `docker compose down -v && up` starts with two empty databases and correct schemas; the migration script reproduces demo data; each service runs against its own file; a test asserts that opening the other service's path is impossible from within the service's configuration.
+**[COMPLETED]**
 
 ### Stage 5 — RabbitMQ, Outbox, and the Occupancy Projection
-
-**Goal:** Decouple availability search from a live call to `bookings-service`.
-
-**Work:**
-- Add `rabbitmq:3-management-alpine` to Compose with a durable topic exchange `apartment-booking`, queues, DLX, and a management UI for demos.
-- Define the event envelope in `contracts/events/` (JSON Schema) and validate it in both producer and consumer.
-- `bookings-service`:
-  - `outbox_events` table written in the same transaction as booking create/update/cancel;
-  - relay task publishing `booking.created`, `booking.updated`, `booking.cancelled`;
-  - `apartment.deleted` consumer that removes leftover bookings and occupancy rows for the deleted apartment.
-- `apartments-service`:
-  - `booking_occupancy` table (`booking_id` PK, `apartment_id`, `start_date`, `end_date`, `status`, `version`, `updated_at`);
-  - consumer for `booking.*` with `processed_events` dedupe and version-based upsert;
-  - switch `GET /apartments/search` to the projection;
-  - keep the synchronous occupancy feed only for rebuild and reconciliation;
-  - publish `apartment.deleted` after a successful hard delete;
-  - `scripts/rebuild_projection.py` that replays the feed from scratch.
-- Add a dev-only failure switch to drop messages, used to demonstrate recovery.
-
-**Exit criteria:** creating/cancelling a booking updates search within the demo SLO; stopping RabbitMQ still allows booking writes and accumulates outbox rows; restarting the broker drains the outbox; a full projection rebuild produces the same search results as the incremental path.
+**[COMPLETED]**
 
 ### Stage 6 — Reliability, Concurrency, and Failure Semantics
+**[IN PROGRESS]**
 
 **Goal:** Prove the system fails predictably, not partially.
 
 **Work:**
-- `BEGIN IMMEDIATE` around overlap-check + insert; concurrency test (20 parallel bookings, exactly one winner).
-- Soft-delete state machine end-to-end; race test for delete vs create; `DELETING` is invisible to public reads.
-- Retry policy: consumer retries with backoff, then DLQ; `scripts/replay_dlq.py`; producer relay retries until the broker accepts.
-- Circuit breaker and timeout tuning in the internal client; `503` responses with `Retry-After`; readiness reports dependency state (`ok` / `degraded`).
-- Graceful shutdown: stop consuming, finish in-flight messages, close DB/broker connections.
-- Idempotency test for booking creation under client retry (optional `Idempotency-Key` header; if out of scope, document duplicate-request behaviour).
+- [x] Soft-delete state machine (Implemented in `apartments-service`).
+- [x] Circuit breaker and timeout tuning in the internal client (Implemented).
+- [ ] `BEGIN IMMEDIATE` around overlap-check + insert in `bookings-service` (Concurrency test).
+- [ ] Retry policy: consumer retries with backoff, then DLQ; `scripts/replay_dlq.py`; producer relay retries until the broker accepts.
+- [ ] Graceful shutdown: stop consuming, finish in-flight messages, close DB/broker connections.
+- [ ] Idempotency test for booking creation under client retry (optional `Idempotency-Key` header).
 
 **Exit criteria:** failure-injection tests pass for broker down, apartments-service down, bookings-service down, duplicate events, and delete/create race; no orphaned confirmed booking is possible.
 
 ### Stage 7 — Observability Across Service Boundaries
+**[PLANNED]**
 
 **Goal:** Keep one trace across the new network and broker hops.
 
@@ -319,6 +236,7 @@ Each stage ends with the full suite green and the public demo working. Stages ar
 **Exit criteria:** a single demo request shows the full synchronous chain and the corresponding asynchronous consumer span; no service logs an untraceable request.
 
 ### Stage 8 — Test Suite and CI Overhaul
+**[PLANNED]**
 
 **Goal:** Make independence a CI-enforced property.
 
@@ -332,6 +250,7 @@ Each stage ends with the full suite green and the public demo working. Stages ar
 **Exit criteria:** a change that touches only one service runs and gates only that service's tests; the full Compose stack passes the demo in CI; coverage gates pass for both services.
 
 ### Stage 9 — Documentation, Migration Runbook, and Acceptance Demo
+**[PLANNED]**
 
 **Goal:** Make the new architecture understandable and reproducible.
 

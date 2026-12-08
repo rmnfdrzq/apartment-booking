@@ -79,17 +79,17 @@ def validate_event(event: Mapping[str, Any]) -> None:
         raise EventValidationError(f"invalid payload: {payload_errors[0].message}")
 
 
-def current_trace_id() -> Optional[str]:
-    """Return the active W3C trace id when tracing is enabled."""
+def current_traceparent() -> Optional[str]:
+    """Return the active W3C traceparent when tracing is enabled."""
     try:
         from opentelemetry import trace
 
         span_context = trace.get_current_span().get_span_context()
+        if not span_context.is_valid:
+            return None
+        return f"00-{format(span_context.trace_id, '032x')}-{format(span_context.span_id, '016x')}-01"
     except Exception:  # pragma: no cover - tracing is optional
         return None
-    if not span_context.is_valid:
-        return None
-    return format(span_context.trace_id, "032x")
 
 
 def build_event(
@@ -102,7 +102,7 @@ def build_event(
     correlation_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Build and validate an event envelope ready for the outbox."""
-    trace_id = current_trace_id()
+    traceparent = current_traceparent()
     event = {
         "event_id": event_id or str(uuid4()),
         "event_type": event_type,
@@ -111,8 +111,8 @@ def build_event(
         "aggregate_id": aggregate_id,
         "aggregate_version": aggregate_version,
         "producer": PRODUCER,
-        "correlation_id": correlation_id or trace_id,
-        "trace_id": trace_id,
+        "correlation_id": correlation_id or traceparent,
+        "traceparent": traceparent,
         "data": dict(data),
     }
     validate_event(event)

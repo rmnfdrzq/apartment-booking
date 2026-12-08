@@ -58,8 +58,8 @@ async def publish_event(exchange: AbstractExchange, event: Mapping[str, Any]) ->
     }
     if event.get("correlation_id"):
         headers["correlation_id"] = str(event["correlation_id"])
-    if event.get("trace_id"):
-        headers["trace_id"] = str(event["trace_id"])
+    if event.get("traceparent"):
+        headers["traceparent"] = str(event["traceparent"])
     await exchange.publish(
         Message(
             body=json.dumps(event, separators=(",", ":")).encode("utf-8"),

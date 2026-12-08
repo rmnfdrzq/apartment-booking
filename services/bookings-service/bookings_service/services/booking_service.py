@@ -5,11 +5,14 @@ apartments-service quote endpoint; this service never reads the apartments
 table.
 """
 
-from datetime import date
+import time
+import logging
+import time
+from opentelemetry import trace
 from typing import Any, List, Optional
 
 from fastapi import HTTPException, status
-from sqlalchemy import ColumnElement, and_
+from sqlalchemy import ColumnElement, and_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -128,14 +131,22 @@ def create_booking(db: Session, data: BookingCreate, client: ApartmentsClient) -
 
     quote = _get_quote(client, data.apartment_id)
 
-    if check_date_overlap(db, data.apartment_id, data.start_date, data.end_date):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                f"Apartment is not available for the requested date range: "
-                f"{data.start_date} to {data.end_date}. Collides with an existing booking."
-            ),
-        )
+    try:
+        # Start an immediate transaction to prevent race conditions during overlap check.
+        # This is specific to SQLite and ensures no other connection can write during this block.
+        db.execute(text("BEGIN IMMEDIATE"))
+
+        if check_date_overlap(db, data.apartment_id, data.start_date, data.end_date):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Apartment is not available for the requested date range: "
+                    f"{data.start_date} to {data.end_date}. Collides with an existing booking."
+                ),
+            )
+    except HTTPException:
+        db.rollback()
+        raise
 
     nights = (data.end_date - data.start_date).days
     total_price = round(nights * float(quote["price_per_night"]), 2)
@@ -211,21 +222,26 @@ def update_booking(
     )
 
     if dates_or_apartment_changed:
-        exclude_id = booking.id if target_apartment_id == booking.apartment_id else None
-        if check_date_overlap(
-            db,
-            target_apartment_id,
-            target_start_date,
-            target_end_date,
-            exclude_booking_id=exclude_id,
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=(
-                    f"Apartment is not available for the updated date range: "
-                    f"{target_start_date} to {target_end_date}. Collides with an existing booking."
-                ),
-            )
+        try:
+            db.execute(text("BEGIN IMMEDIATE"))
+            exclude_id = booking.id if target_apartment_id == booking.apartment_id else None
+            if check_date_overlap(
+                db,
+                target_apartment_id,
+                target_start_date,
+                target_end_date,
+                exclude_booking_id=exclude_id,
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        f"Apartment is not available for the updated date range: "
+                        f"{target_start_date} to {target_end_date}. Collides with an existing booking."
+                    ),
+                )
+        except HTTPException:
+            db.rollback()
+            raise
 
     if data.guest_name is not None:
         booking.guest_name = data.guest_name

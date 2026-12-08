@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from typing import Any, Dict, List, Optional
 
 import httpx
+from opentelemetry import propagate
 
 from apartments_service.config import get_settings
 
@@ -72,6 +73,15 @@ class BookingsClient:
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         if not self._breaker.allow_request():
             raise UpstreamUnavailable("bookings-service circuit breaker is open")
+        
+        # Inject trace context into outgoing request headers
+        if "headers" in kwargs:
+            propagate.inject(kwargs["headers"])
+        else:
+            headers = {}
+            propagate.inject(headers)
+            kwargs["headers"] = headers
+
         try:
             response = self._client.request(method, path, **kwargs)
         except httpx.HTTPError as exc:

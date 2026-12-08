@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from typing import Any, Dict, Optional
 
 import httpx
+from opentelemetry import propagate
 
 from bookings_service.config import get_settings
 
@@ -75,8 +76,12 @@ class ApartmentsClient:
     def get_quote(self, apartment_id: str) -> Dict[str, Any]:
         if not self._breaker.allow_request():
             raise UpstreamUnavailable("apartments-service circuit breaker is open")
+        
+        headers = {"Accept": "application/json"}
+        propagate.inject(headers)
+
         try:
-            response = self._client.get(f"/internal/apartments/{apartment_id}/quote")
+            response = self._client.get(f"/internal/apartments/{apartment_id}/quote", headers=headers)
         except httpx.HTTPError as exc:
             self._breaker.record_failure()
             raise UpstreamUnavailable(f"apartments-service unreachable: {exc}") from exc

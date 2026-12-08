@@ -7,7 +7,7 @@ after a newer one.
 
 from __future__ import annotations
 
-import asyncio
+import aio_pika
 import json
 import logging
 from datetime import date, datetime, timezone
@@ -90,8 +90,37 @@ class BookingEventConsumer:
                         except asyncio.CancelledError:
                             raise
                         except Exception as exc:  # pragma: no cover - DB/broker failures
-                            logger.error("booking event failed, dead-lettering: %s", exc)
-                            await message.reject(requeue=False)
+                            retry_count = message.headers.get("x-retry-count", 0)
+                            MAX_RETRIES = 3
+
+                            if retry_count < MAX_RETRIES:
+                                retry_count += 1
+                                wait_time = 2 ** retry_count
+                                logger.warning(
+                                    "booking event failed (attempt %d/%d), retrying in %ds: %s",
+                                    retry_count, MAX_RETRIES, wait_time, exc
+                                )
+                                await message.ack()
+                                await asyncio.sleep(wait_time)
+                                
+                                # Re-publish with incremented retry count
+                                new_headers = dict(message.headers)
+                                new_headers["x-retry-count"] = retry_count
+                                await channel.publish(
+                                    aio_pika.Message(
+                                        body=message.body,
+                                        headers=new_headers,
+                                        delivery_mode=message.delivery_mode,
+                                        content_type=message.content_type,
+                                        message_id=message.message_id,
+                                        type=message.type,
+                                    ),
+                                    exchange=channel.exchange,
+                                    routing_key=message.routing_key,
+                                )
+                            else:
+                                logger.error("booking event failed after %d retries, dead-lettering: %s", MAX_RETRIES, exc)
+                                await message.reject(requeue=False)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # pragma: no cover - broker availability
